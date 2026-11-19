@@ -243,10 +243,10 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--ink);min-
   <div id="pdf-section" style="display:none">
     <div class="consolidado-card">
       <h4>&#x1F4CA; Consolidado de toda la proyección</h4>
-      <p>Descarga un archivo con el resumen de todos los municipios calculados.</p>
+      <p>Descarga un archivo con el resumen de todos los municipios calculados. Para el PDF de un solo municipio usa el botón de su encabezado.</p>
       <div class="btn-row">
         <button class="btn btn-green btn-sm" onclick="exportarExcel()">&#x1F4C5; Excel + Tabla dinámica</button>
-        <button class="btn btn-primary btn-sm" onclick="exportarPDF()">&#x1F5A8; PDF vertical</button>
+        <button class="btn btn-primary btn-sm" onclick="exportarPDF()">&#x1F5A8; PDF total (activos y personal de toda la red)</button>
       </div>
     </div>
   </div>
@@ -599,7 +599,7 @@ function calcContrato(pob, c, horario) {
 
   return {
     pobObj:pobObj, pts:pts, fpu:fpu,
-    usrPunto:usrPunto, usrDiaTot:usrDiaTot, formPunto:formPunto, formDiaTot:formDiaTot,
+    habPunto:pob/pts, usrPunto:usrPunto, usrDiaTot:usrDiaTot, formPunto:formPunto, formDiaTot:formDiaTot,
     capMaxUsr:capMaxUsr, capTotal:capTotal,
     aux:aux, ventanillas:ventanillas, auxAudit:auxAudit, auxTotal:auxTotal,
     regDisp:regDisp, regSolo:regSolo,
@@ -609,20 +609,29 @@ function calcContrato(pob, c, horario) {
   };
 }
 
+/* Estantes por punto: 10 con 2.000 habitantes por punto, subiendo de forma constante hasta 40 con 30.000 */
+var ESTANTE_MIN = 10, ESTANTE_MAX = 40, ESTANTE_HAB_MIN = 2000, ESTANTE_HAB_MAX = 30000;
+function estantesPunto(habPunto) {
+  var t = (habPunto - ESTANTE_HAB_MIN) / (ESTANTE_HAB_MAX - ESTANTE_HAB_MIN);
+  return Math.round(ESTANTE_MIN + Math.min(1, Math.max(0, t)) * (ESTANTE_MAX - ESTANTE_MIN));
+}
 function calcActivos(r, pobPunto, act) {
   var col     = r.colEnPunto;
   var pc      = col;
   var serg    = col;
-  var pos     = Math.max(1, Math.ceil(pc/2));
-  var scan    = Math.max(1, Math.ceil(col/5));
+  /* Estándar: cada PC de auxiliar (incluye auxiliar de auditoría) lleva 1 impresora POS y 1 escáner.
+     El PC del regente/administrador (1 por punto) no lleva estos equipos. */
+  var pos     = Math.max(0, pc - 1);
+  var scan    = pos;
   var front   = Math.max(1, Math.ceil(col/2));
-  var ests    = Math.max(1, Math.ceil(r.usrPunto * 0.12));  /* 12% usuarios diarios del punto */
+  /* Estantes según los habitantes que atiende cada punto (población del municipio ÷ número de puntos) */
+  var ests    = estantesPunto(r.habPunto || 0);
   var ext     = Math.max(1, Math.ceil(r.m2/50));
   var items = [
     ['PC (aux + regente)',              pc,    act.pc],
     ['Silla ergon\u00f3mica',          serg,  act.serg],
-    ['Impresora POS',                   pos,   act.pos],
-    ['Esc\u00e1ner',                   scan,  act.scan],
+    ['Impresora POS (1 por PC auxiliar)', pos,   act.pos],
+    ['Esc\u00e1ner (1 por PC auxiliar)',   scan,  act.scan],
     ['Front de atenci\u00f3n',         front, act.front],
     ['Aviso exterior',                  1,     act.aviso],
     ['Camilla emergencia',              1,     act.camilla],
@@ -650,7 +659,7 @@ function calcNomina(r, pts, nom) {
 /* Puntos definidos manualmente por el usuario: clave "municipio|capita|evento" -> número de puntos */
 var ptsOverride = {};
 
-function grupoCalc(auxG, n, r, c, usrP, cfg) {
+function grupoCalc(auxG, n, r, c, usrP, cfg, habP) {
   var auxPerAudit = c.auxPorAudit || 8;
   var auxAudit = Math.floor(auxG / auxPerAudit);
   var auxTotal = auxG + auxAudit;
@@ -660,7 +669,7 @@ function grupoCalc(auxG, n, r, c, usrP, cfg) {
   else if (auxG === 1 && auxAudit === 0) { m2 = Math.max(50, m2Calc); if (m2Calc < 50) m2Note = '50m²'; }
   else { m2 = m2Calc; }
   var sillas = Math.max(4, Math.ceil(usrP * 0.12 / 4) * 4);
-  var act = calcActivos({colEnPunto:colEnPunto, usrPunto:usrP, m2:m2}, 0, cfg.act);
+  var act = calcActivos({colEnPunto:colEnPunto, usrPunto:usrP, habPunto:habP, m2:m2}, 0, cfg.act);
   var tas = act.total + sillas * cfg.act.sesp;
   return {n:n, aux:auxG, ventanillas:auxG, auxAudit:auxAudit, auxTotal:auxTotal,
           colEnPunto:colEnPunto, m2:m2, m2Note:m2Note, sillas:sillas,
@@ -685,7 +694,7 @@ function calcMunicipio(nombre, pob, tipo, cfg) {
     var usrP=r.usrDiaTot/N, formP=usrP*r.fpu;
     var grupos=[], auxRed=0, invTotal=0;
     for (var i=0;i<defs.length;i++) {
-      var g=grupoCalc(defs[i].aux,defs[i].n,r,c,usrP,cfg);
+      var g=grupoCalc(defs[i].aux,defs[i].n,r,c,usrP,cfg,pob/N);
       grupos.push(g); auxRed+=g.auxTotal*g.n; invTotal+=g.invTotal;
     }
     var cAux=auxRed*cfg.nom.aux, cReg=N*cfg.nom.reg, cMen=r.mens*cfg.nom.men;
@@ -932,6 +941,7 @@ function renderResults(resultados) {
     html+='<h3>&#x1F3D9; '+escHtml(r.nombre)+'</h3>';
     html+='<div class="rh-sub">'+num(r.pob)+' hab.</div>';
     html+='<span class="contrato-pill">'+(tl[r.tipo]||r.tipo)+'</span>';
+    html+='<button class="btn btn-outline btn-sm" style="margin-top:8px;background:#fff" onclick="exportarPDF('+i+')">&#x1F5A8; PDF de este municipio</button>';
     html+='</div>'+contratos+'</div>';
   }
   c.innerHTML=html;
@@ -1074,8 +1084,34 @@ function exportarExcel() {
 }
 
 /* ── PDF VERTICAL ── */
-function exportarPDF() {
+/* Resumen total de la red: suma de personal y activos de todos los puntos de todos los municipios */
+function buildResumenTotal(lista) {
+  var t={ptsTot:0, vent:0, audit:0, reg:0, mens:0, col:0, nomina:0, inv:0}, act={}, order=[], sillas=0;
+  var sesp=iv('a_sesp',80000);
+  for (var i=0;i<lista.length;i++) {
+    var cts=[]; if (lista[i].capita) cts.push(lista[i].capita); if (lista[i].evento) cts.push(lista[i].evento);
+    for (var j=0;j<cts.length;j++) {
+      var d=cts[j];
+      t.ptsTot+=d.pts; t.reg+=d.pts; t.mens+=d.mens; t.col+=d.totalCol;
+      if (d.nom) t.nomina+=d.nom.total; t.inv+=d.invTotal||0;
+      for (var g=0;g<d.grupos.length;g++) {
+        var G=d.grupos[g];
+        t.vent+=G.ventanillas*G.n; t.audit+=G.auxAudit*G.n; sillas+=G.sillas*G.n;
+        for (var k=0;k<G.activos.length;k++) {
+          var it=G.activos[k];
+          if (!act[it[0]]) { act[it[0]]={q:0,u:it[2]}; order.push(it[0]); }
+          act[it[0]].q+=it[1]*G.n;
+        }
+      }
+    }
+  }
+  return {t:t, act:act, order:order, sillas:sillas, sesp:sesp};
+}
+function exportarPDF(onlyIdx) {
   if (!lastResultados.length){ alert('Primero calcula una proyecci\u00f3n.'); return; }
+  var single = (typeof onlyIdx==='number');
+  var listaPDF = single ? [lastResultados[onlyIdx]] : lastResultados;
+  if (!listaPDF[0]) return;
   var rows=buildConsolidado();
   var win=window.open('','_blank');
   if (!win){ alert('Permite ventanas emergentes para generar el PDF.'); return; }
@@ -1084,8 +1120,8 @@ function exportarPDF() {
 
   /* Agrupar por municipio */
   var mMap={}, mOrder=[];
-  for (var i=0;i<lastResultados.length;i++) {
-    var r=lastResultados[i];
+  for (var i=0;i<listaPDF.length;i++) {
+    var r=listaPDF[i];
     if (!mMap[r.nombre]) { mMap[r.nombre]=r; mOrder.push(r.nombre); }
   }
 
@@ -1128,7 +1164,33 @@ function exportarPDF() {
 
   var body='<button class="btn-print no-print" onclick="window.print()">&#x1F5A8; Imprimir / Guardar PDF</button>';
   body+='<h1>Proyecci\u00f3n Operativa MEDISFARMA</h1>';
-  body+='<div class="sub">Consolidado generado: '+fecha+' &middot; '+lastResultados.length+' municipio'+(lastResultados.length>1?'s':'')+' proyectado'+(lastResultados.length>1?'s':'')+'</div>';
+  body+='<div class="sub">'+(single?'Proyección individual':'Consolidado')+' generado: '+fecha+' &middot; '+mOrder.length+' municipio'+(mOrder.length>1?'s':'')+' proyectado'+(mOrder.length>1?'s':'')+'</div>';
+
+  if (!single && mOrder.length>1) {
+    var RT=buildResumenTotal(mOrder.map(function(n){return mMap[n];}));
+    body+='<div class="muni-block"><div class="muni-title">&#x1F4CA; Resumen total de la red<div class="muni-sub">'+mOrder.length+' municipios &middot; '+num(RT.t.ptsTot)+' puntos</div></div><div class="contrato-block">';
+    body+='<div class="sec-title">Personal requerido (toda la red)</div>';
+    body+='<table><thead><tr><th>Cargo</th><th class="num">Total</th></tr></thead><tbody>';
+    body+='<tr><td>Ventanillas de atención (auxiliares)</td><td class="num">'+num(RT.t.vent)+'</td></tr>';
+    body+='<tr><td>Aux. farmacia (auditoría)</td><td class="num">'+num(RT.t.audit)+'</td></tr>';
+    body+='<tr><td>Regentes de farmacia</td><td class="num">'+num(RT.t.reg)+'</td></tr>';
+    body+='<tr><td>Mensajeros</td><td class="num">'+num(RT.t.mens)+'</td></tr>';
+    body+='</tbody><tfoot><tr class="total-row"><td><strong>Total colaboradores</strong></td><td class="num"><strong>'+num(RT.t.col)+'</strong></td></tr>';
+    if (IS_DIRECTOR) body+='<tr class="inv-row"><td><strong>Nómina mensual total</strong></td><td class="num">'+cop(RT.t.nomina)+'</td></tr>';
+    body+='</tfoot></table>';
+    body+='<div class="sec-title">Activos fijos requeridos (toda la red)</div>';
+    if (IS_DIRECTOR) {
+      body+='<table><thead><tr><th>Activo</th><th class="num">Cant.</th><th class="num">V.Unit.</th><th class="num">Subtotal</th></tr></thead><tbody>';
+      for (var q=0;q<RT.order.length;q++){ var a=RT.act[RT.order[q]]; body+='<tr><td>'+RT.order[q]+'</td><td class="num">'+num(a.q)+'</td><td class="num">'+cop(a.u)+'</td><td class="num">'+cop(a.q*a.u)+'</td></tr>'; }
+      body+='<tr><td>Silla de espera</td><td class="num">'+num(RT.sillas)+'</td><td class="num">'+cop(RT.sesp)+'</td><td class="num">'+cop(RT.sillas*RT.sesp)+'</td></tr>';
+      body+='</tbody><tfoot><tr class="inv-row"><td colspan="3"><strong>Inversión total en activos</strong></td><td class="num">'+cop(RT.t.inv)+'</td></tr></tfoot></table>';
+    } else {
+      body+='<table><thead><tr><th>Activo</th><th class="num">Cant.</th></tr></thead><tbody>';
+      for (var q2=0;q2<RT.order.length;q2++){ body+='<tr><td>'+RT.order[q2]+'</td><td class="num">'+num(RT.act[RT.order[q2]].q)+'</td></tr>'; }
+      body+='<tr><td>Silla de espera</td><td class="num">'+num(RT.sillas)+'</td></tr></tbody></table>';
+    }
+    body+='</div></div><div class="page-break"></div>';
+  }
 
   for (var mi=0;mi<mOrder.length;mi++) {
     var r=mMap[mOrder[mi]];
