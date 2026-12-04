@@ -8811,8 +8811,10 @@ const ActaOffline = (function(){
   /* ---- Envío ---- */
   function chip(ok,t){ const c=$("aoNube"); if(c){ c.textContent=t; c.className="ao-chip "+(ok?"ok":"bad"); } }
   async function r2(file,key){
-    const res = await fetch(`${R2_UPLOAD_URL}?key=${encodeURIComponent(key)}`,{method:"POST",headers:{"Content-Type":file.type||"application/octet-stream","X-Upload-Key":R2_UPLOAD_KEY},body:file});
-    if(!res.ok) throw new Error("No se pudo subir el archivo ("+res.status+")");
+    let res;
+    try{ res = await fetch(`${R2_UPLOAD_URL}?key=${encodeURIComponent(key)}`,{method:"POST",headers:{"Content-Type":file.type||"application/octet-stream","X-Upload-Key":R2_UPLOAD_KEY},body:file}); }
+    catch(e){ throw new Error("Falló la subida del archivo ("+(file.size/1048576).toFixed(1)+" MB): el servicio de archivos no respondió o rechazó el tamaño"); }
+    if(!res.ok) throw new Error("No se pudo subir el archivo (código "+res.status+")");
     return `${R2_PUBLIC_BASE}/${key}`;
   }
   async function leer(key){ const {data,error}=await supabaseClient.from("app_data").select("value").eq("key",key).maybeSingle(); if(error) throw error; return data&&data.value?data.value:[]; }
@@ -8826,7 +8828,7 @@ const ActaOffline = (function(){
     try{
       const pend=(await all()).filter(a=>a.estado!=="enviada");
       if(!pend.length){ if(manual) msg("No hay actas pendientes.","info"); return; }
-      for(const a of pend){ try{ await subirArchivos(a); }catch(_){} } // respaldo en R2, independiente de Supabase
+      for(const a of pend){ try{ await subirArchivos(a); a.error=""; await put(a); }catch(e){ a.error=String(e&&e.message||e).slice(0,160); await put(a); } } // respaldo en R2, independiente de Supabase
       pintar();
       if(typeof supabaseClient==="undefined" || !supabaseClient){ chip(false,"Sin conexión"); if(manual) msg("Aún no hay conexión con la base de datos. Las actas siguen guardadas aquí.","bad"); return; }
       let puntos, sups;
@@ -8846,8 +8848,10 @@ const ActaOffline = (function(){
             motivoVisita:"Acta realizada sin conexión y cargada posteriormente",auditorNombre:a.supervisorNombre,establecimientoNombre:punto.nombre||a.puntoNombre,origen:"externa",puntoId:punto.id,supervisorId:sup?sup.id:(punto.supervisorId||"")});
           Object.assign(audit,{ratings,obs,estadoRevision:"Enviada",enviadaAt:new Date().toISOString(),origen:"externa",cargadaAt:new Date().toISOString(),puntoCodigo:a.puntoCodigo,obsGeneral:a.obsGeneral||"",
             actaArchivos:a.archivos.map(f=>({nombre:f.name,tipo:f.type,url:f.url}))});
-          const {error}=await supabaseClient.from("app_data").upsert({key:STORAGE_PREFIX+a.id,value:audit,updated_at:new Date().toISOString()});
-          if(error) throw error;
+          let upErr=null;
+          try{ const r=await supabaseClient.from("app_data").upsert({key:STORAGE_PREFIX+a.id,value:audit,updated_at:new Date().toISOString()}); upErr=r.error; }
+          catch(e){ upErr=e; }
+          if(upErr) throw new Error("Falló el guardado en la base de datos: "+String(upErr.message||upErr).replace(/^TypeError:\s*/,""));
           const idx=DB.audits.findIndex(x=>x.id===a.id); if(idx<0) DB.audits.push(audit);
           try{
             const nt=await leer(MASTER_KEYS.notificaciones), nid="ntf-"+a.id;
