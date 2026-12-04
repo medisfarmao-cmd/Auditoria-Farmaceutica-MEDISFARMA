@@ -4816,7 +4816,7 @@ const ActaExterna = {
       return `<tr><td><strong>${esc(k)}</strong></td><td>${esc(critLbl[it.crit]||it.crit)}</td><td>${a.ratings[k]==="I"?"Inaceptable":"Con requerimiento"}</td>
         <td style="font-size:12px;">${esc(it.t)}<div style="margin-top:4px;color:var(--ink);"><em>${esc((a.obs||{})[k]||"")}</em></div></td></tr>`;
     }).join("") || `<tr><td colspan="4" style="color:var(--ink-soft);">La visita se registró sin hallazgos.</td></tr>`;
-    const archivos = (a.actaArchivos||[]).map(f=>`<a class="btn btn-ghost btn-sm" href="${esc(f.url)}" target="_blank" rel="noopener">📎 ${esc(f.nombre||"Ver acta")}</a>`).join(" ") || "<span style='color:var(--ink-soft)'>Sin archivo adjunto</span>";
+    const archivos = (a.actaArchivos||[]).map((f,i)=> f.url ? `<a class="btn btn-ghost btn-sm" href="${esc(f.url)}" target="_blank" rel="noopener">📎 ${esc(f.nombre||"Ver acta")}</a>` : `<button class="btn btn-ghost btn-sm" onclick="ActaExterna.abrirArchivo('${a.id}',${i})">📎 ${esc(f.nombre||"Ver acta")}</button>`).join(" ") || "<span style='color:var(--ink-soft)'>Sin archivo adjunto</span>";
     const est = a.estadoRevision||"Enviada";
     const acciones = (isAdmin && est==="Enviada")
       ? `<button class="btn btn-primary" onclick="ActaExterna.decidir('${a.id}',true)">✅ Aprobar acta</button> <button class="btn btn-danger" onclick="ActaExterna.decidir('${a.id}',false)">✕ Rechazar</button>` : "";
@@ -4837,6 +4837,10 @@ const ActaExterna = {
       ${a.obsGeneral?`<div style="margin-top:10px;font-size:13px;"><strong>Observaciones generales:</strong> ${esc(a.obsGeneral)}</div>`:""}
       ${a.comentarioRevision?`<div style="margin-top:10px;font-size:13px;color:var(--red);"><strong>Motivo de rechazo:</strong> ${esc(a.comentarioRevision)}</div>`:""}
       <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap;">${acciones}</div></div>`;
+  },
+  abrirArchivo(id, i){
+    const a = DB.audits.find(x=>x.id===id); const f = a && (a.actaArchivos||[])[i]; if(!f || !f.dataUri) return;
+    try{ const blob = dataUriToBlob(f.dataUri); window.open(URL.createObjectURL(blob), "_blank"); }catch(e){ alert("No se pudo abrir el archivo."); }
   },
   async decidir(id, aprobar){
     if(aprobar) await AuditReview.approve(id); else await AuditReview.reject(id);
@@ -8840,14 +8844,22 @@ const ActaOffline = (function(){
           const punto=puntos.find(p=>norm(p.codigo)===norm(a.puntoCodigo));
           if(!punto) throw new Error("El punto "+a.puntoCodigo+" no existe en la app (pide crearlo)");
           const sup=sups.find(s=>norm(s.nombre)===norm(a.supervisorNombre))||sups.find(s=>s.id===punto.supervisorId);
-          await subirArchivos(a);
+          let r2Falla=false;
+          try{ await subirArchivos(a); }catch(e){ r2Falla=true; } // si el servicio de archivos rechaza el tamaño, el archivo viaja dentro del acta
+          const actaArchivos=[];
+          for(const f of a.archivos){
+            if(f.url){ actaArchivos.push({nombre:f.name,tipo:f.type,url:f.url}); continue; }
+            if(f.size>8*1048576) throw new Error('El archivo "'+f.name+'" pesa '+(f.size/1048576).toFixed(1)+' MB y el servicio de archivos no lo recibe; reduce su tamaño o adjúntalo como fotos');
+            const du=await new Promise((res,rej)=>{ const fr=new FileReader(); fr.onload=()=>res(fr.result); fr.onerror=()=>rej(new Error("No se pudo leer el archivo")); fr.readAsDataURL(f.blob); });
+            actaArchivos.push({nombre:f.name,tipo:f.type,dataUri:du});
+          }
           const visita=new Date(a.fecha+"T"+(a.hora||"08:00")+":00").toISOString(), ratings={}, obs={};
           a.hallazgos.forEach(h=>{ ratings[h.n]=h.rating; obs[h.n]=h.obs||""; });
           const audit=blankAudit(); audit.id=a.id; audit.createdAt=visita; audit.horaInicio=visita;
           Object.assign(audit.header,{ciudad:punto.ciudad||a.ciudad||"",fecha:a.fecha,acta:a.acta,tipoEstablecimiento:punto.tipoEstablecimiento||a.tipo||"",entidadTerritorial:punto.departamento||a.departamento||"",
             motivoVisita:"Acta realizada sin conexión y cargada posteriormente",auditorNombre:a.supervisorNombre,establecimientoNombre:punto.nombre||a.puntoNombre,origen:"externa",puntoId:punto.id,supervisorId:sup?sup.id:(punto.supervisorId||"")});
           Object.assign(audit,{ratings,obs,estadoRevision:"Enviada",enviadaAt:new Date().toISOString(),origen:"externa",cargadaAt:new Date().toISOString(),puntoCodigo:a.puntoCodigo,obsGeneral:a.obsGeneral||"",
-            actaArchivos:a.archivos.map(f=>({nombre:f.name,tipo:f.type,url:f.url}))});
+            actaArchivos});
           let upErr=null;
           try{ const r=await supabaseClient.from("app_data").upsert({key:STORAGE_PREFIX+a.id,value:audit,updated_at:new Date().toISOString()}); upErr=r.error; }
           catch(e){ upErr=e; }
