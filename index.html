@@ -497,6 +497,27 @@ canvas.sigpad{
   .acta .grid2{grid-template-columns:1fr;}
   .sig-grid{grid-template-columns:1fr;}
 }
+#aoOv{display:none;position:fixed;inset:0;z-index:9500;background:var(--bg,#f3f6fa);overflow:auto;padding:14px;}
+#aoOv .ao-wrap{max-width:980px;margin:0 auto;}
+#aoOv .ao-head{background:linear-gradient(90deg,#005898,#0a76c4);color:#fff;border-bottom:4px solid #85c226;border-radius:12px;padding:12px 16px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px;}
+#aoOv .ao-head h2{margin:0;font-size:17px;color:#fff;}#aoOv .ao-sub{font-size:12px;opacity:.85;}
+#aoOv .ao-card{background:#fff;border:1px solid #d9e2ec;border-radius:12px;padding:16px;margin-bottom:12px;}
+#aoOv .ao-card h3{margin:0 0 4px;font-size:15px;color:#005898;}
+#aoOv .ao-hint{font-size:12px;color:#5b6b7c;margin:0 0 10px;}
+#aoOv .ao-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;}
+#aoOv label{display:block;font-size:12px;font-weight:700;color:#5b6b7c;margin-bottom:4px;}
+#aoOv input:not([type=checkbox]),#aoOv select,#aoOv textarea{width:100%;padding:9px 10px;border:1.5px solid #d9e2ec;border-radius:8px;font:inherit;background:#fff;}
+#aoOv textarea{min-height:60px;resize:vertical;}
+#aoOv .ao-h{border:1.5px solid #d9e2ec;border-radius:10px;padding:10px;margin-bottom:10px;background:#fafcff;}
+#aoOv .ao-top{display:grid;grid-template-columns:1fr 200px auto;gap:10px;align-items:end;}
+@media(max-width:640px){#aoOv .ao-top{grid-template-columns:1fr;}}
+#aoOv .ao-itx{font-size:12px;color:#5b6b7c;margin:6px 0;}
+#aoOv .ao-chip{font-size:12px;font-weight:700;border-radius:20px;padding:4px 10px;background:#fff;color:#005898;}
+#aoOv .ao-chip.ok{background:#e6f4cf;color:#3d6a00;}#aoOv .ao-chip.bad{background:#fde7e7;color:#c62828;}#aoOv .ao-chip.warn{background:#fff1d6;color:#b26a00;}
+#aoOv .ao-t{width:100%;border-collapse:collapse;font-size:13px;}#aoOv .ao-t th{background:#005898;color:#fff;text-align:left;padding:7px 8px;font-size:12px;}#aoOv .ao-t td{padding:7px 8px;border-bottom:1px solid #d9e2ec;vertical-align:top;}
+#aoOv .ao-st{font-size:11px;font-weight:800;border-radius:12px;padding:3px 8px;}#aoOv .ao-st.pend{background:#fff1d6;color:#b26a00;}#aoOv .ao-st.ok{background:#e6f4cf;color:#3d6a00;}#aoOv .ao-st.err{background:#fde7e7;color:#c62828;}
+#aoOv .ao-files{font-size:12px;margin-top:6px;color:#5b6b7c;}
+#aoOv .ao-msg{padding:10px 12px;border-radius:8px;font-size:13px;margin:10px 0;}#aoOv .ao-msg.ok{background:#e6f4cf;color:#2d5200;}#aoOv .ao-msg.bad{background:#fde7e7;color:#c62828;}#aoOv .ao-msg.info{background:#e3f0ff;color:#005898;}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
@@ -590,6 +611,7 @@ canvas.sigpad{
                 <input type="password" id="login_pin" placeholder="Déjalo vacío si no tienes PIN">
               </label>
               <button class="btn btn-primary" onclick="Auth.login()">Ingresar</button>
+              <button class="btn btn-ghost" type="button" onclick="ActaOffline.open()" title="Registra actas de visitas hechas sin conexión, sin iniciar sesión">📥 Cargar acta realizada</button>
             </div>
             <p style="font-size:11.5px;color:var(--ink-soft);margin-top:12px;margin-bottom:0;">
               Este control de acceso organiza el trabajo por perfil (Administrador / Supervisor / Director Técnico);
@@ -658,6 +680,7 @@ canvas.sigpad{
         <div class="landing-actions">
           <button class="btn btn-ghost" onclick="App.showMain('notificaciones')">&larr; Volver</button>
           <button class="btn btn-ghost" onclick="App.showMain('supervisores');App.showSub('cronograma');">📅 Programar nueva auditoría</button>
+          <button class="btn btn-ghost" onclick="ActaOffline.open()">📥 Cargar acta realizada</button>
         </div>
         <div id="auditList"></div>
       </div>
@@ -3799,6 +3822,9 @@ function conceptoSanitario(overall){
   return "DESFAVORABLE";
 }
 
+function esExterna(a){ return !!a && (a.origen==="externa" || (a.header && a.header.origen==="externa")); }
+/* Un acta cargada posteriormente (sin conexión) cuenta como visita realizada al punto aunque solo traiga sus hallazgos */
+function auditCompleta(a){ return esExterna(a) || ratedItemsCount(a.ratings)===totalItemsCount(); }
 function totalItemsCount(){
   return SECTIONS.reduce((acc,s)=>acc+s.items.length,0);
 }
@@ -4713,6 +4739,7 @@ const AuditReview = {
   async open(auditId){
     const a = await ensureFullAudit(auditId);
     if(!a) return;
+    if(esExterna(a)){ ActaExterna.open(a); return; }
     current = a;
     App.showMain("auditorias");
     renderActa();
@@ -4769,6 +4796,49 @@ const AuditReview = {
       ActaFlow.updateStatusUI();
       setTimeout(()=>{ App.showMain("notificaciones"); }, 700);
     }
+  }
+};
+
+/* =========================================================
+   ACTAS CARGADAS POSTERIORMENTE (realizadas sin conexión) — visor y validación
+   Se registran desde el módulo ActaOffline (botón "Cargar acta realizada"); aquí el administrador las valida.
+   ========================================================= */
+const ActaExterna = {
+  open(a){
+    const isAdmin = SESSION && SESSION.role==="admin";
+    const h = a.header||{};
+    const sec = n => { for(const s of SECTIONS){ const it=s.items.find(x=>x.n===n); if(it) return it; } return null; };
+    const critLbl = {critico:"Crítico",mayor:"Mayor",menor:"Menor"};
+    const filas = Object.keys(a.ratings||{}).filter(k=>a.ratings[k]==="AR"||a.ratings[k]==="I").map(k=>{
+      const it = sec(k)||{t:"(ítem no encontrado)",crit:"mayor"};
+      return `<tr><td><strong>${esc(k)}</strong></td><td>${esc(critLbl[it.crit]||it.crit)}</td><td>${a.ratings[k]==="I"?"Inaceptable":"Con requerimiento"}</td>
+        <td style="font-size:12px;">${esc(it.t)}<div style="margin-top:4px;color:var(--ink);"><em>${esc((a.obs||{})[k]||"")}</em></div></td></tr>`;
+    }).join("") || `<tr><td colspan="4" style="color:var(--ink-soft);">La visita se registró sin hallazgos.</td></tr>`;
+    const archivos = (a.actaArchivos||[]).map(f=>`<a class="btn btn-ghost btn-sm" href="${esc(f.url)}" target="_blank" rel="noopener">📎 ${esc(f.nombre||"Ver acta")}</a>`).join(" ") || "<span style='color:var(--ink-soft)'>Sin archivo adjunto</span>";
+    const est = a.estadoRevision||"Enviada";
+    const acciones = (isAdmin && est==="Enviada")
+      ? `<button class="btn btn-primary" onclick="ActaExterna.decidir('${a.id}',true)">✅ Aprobar acta</button> <button class="btn btn-danger" onclick="ActaExterna.decidir('${a.id}',false)">✕ Rechazar</button>` : "";
+    let ov = document.getElementById("actaExternaOv");
+    if(!ov){ ov = document.createElement("div"); ov.id="actaExternaOv"; ov.style.cssText="position:fixed;inset:0;z-index:9000;background:rgba(15,25,35,.55);overflow:auto;padding:20px;"; document.body.appendChild(ov); }
+    ov.innerHTML = `<div style="max-width:900px;margin:0 auto;background:#fff;border-radius:14px;padding:20px;border-top:6px solid var(--green);">
+      <div style="display:flex;justify-content:space-between;gap:10px;align-items:start;">
+        <div><h3 style="margin:0;">📥 Acta N° ${esc(h.acta||"s/n")} · ${esc(h.establecimientoNombre||"—")}</h3>
+        <div style="font-size:12px;color:var(--ink-soft);margin-top:4px;">Acta realizada sin conexión y cargada posteriormente · estado: <strong>${esc(est)}</strong></div></div>
+        <button class="btn btn-ghost btn-sm" onclick="document.getElementById('actaExternaOv').remove()">Cerrar</button></div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin:14px 0;font-size:13px;">
+        <div><strong>Fecha de la visita</strong><br>${esc(h.fecha||"")}</div><div><strong>Código del punto</strong><br>${esc(a.puntoCodigo||"")}</div>
+        <div><strong>Ciudad</strong><br>${esc(h.ciudad||"")}</div><div><strong>Supervisor</strong><br>${esc(h.auditorNombre||supervisorNombre(h.supervisorId)||"")}</div>
+        <div><strong>Cargada el</strong><br>${esc((a.cargadaAt||"").slice(0,16).replace("T"," "))}</div></div>
+      <div style="margin-bottom:12px;"><strong>Archivo del acta</strong><br>${archivos}</div>
+      <strong>Hallazgos registrados (${Object.keys(a.ratings||{}).filter(k=>a.ratings[k]==="AR"||a.ratings[k]==="I").length})</strong>
+      <div style="overflow:auto;margin-top:6px;"><table style="width:100%;font-size:13px;border-collapse:collapse;"><thead><tr><th>Ítem</th><th>Criticidad</th><th>Calificación</th><th>Descripción</th></tr></thead><tbody>${filas}</tbody></table></div>
+      ${a.obsGeneral?`<div style="margin-top:10px;font-size:13px;"><strong>Observaciones generales:</strong> ${esc(a.obsGeneral)}</div>`:""}
+      ${a.comentarioRevision?`<div style="margin-top:10px;font-size:13px;color:var(--red);"><strong>Motivo de rechazo:</strong> ${esc(a.comentarioRevision)}</div>`:""}
+      <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap;">${acciones}</div></div>`;
+  },
+  async decidir(id, aprobar){
+    if(aprobar) await AuditReview.approve(id); else await AuditReview.reject(id);
+    const ov = document.getElementById("actaExternaOv"); if(ov) ov.remove();
   }
 };
 
@@ -4975,7 +5045,7 @@ async function renderControl(){
   // KPIs generales
   const totalPuntos = DB.puntos.length;
   const puntosAuditados = new Set(
-    audits.filter(a=>ratedItemsCount(a.ratings)===totalItemsCount() && a.header.puntoId)
+    audits.filter(a=>auditCompleta(a) && a.header.puntoId)
           .map(a=>a.header.puntoId)
   ).size;
   const totalSupervisores = DB.supervisores.length;
@@ -4983,6 +5053,7 @@ async function renderControl(){
   const pendientesRevision = audits.filter(a=> a.estadoRevision==="Enviada" && (isAdmin || a.header.supervisorId===mySupervisorId));
 
   let html = `
+    <div style="margin-bottom:10px;"><button class="btn btn-ghost btn-sm" onclick="ActaOffline.open()">📥 Cargar acta realizada (visitas hechas sin conexión)</button></div>
     <div class="kpi-row">
       <div class="kpi-card"><div class="kpi-num">${totalSupervisores}</div><div class="kpi-lbl">Supervisores</div></div>
       <div class="kpi-card"><div class="kpi-num">${totalPuntos}</div><div class="kpi-lbl">Puntos caracterizados</div></div>
@@ -5053,7 +5124,7 @@ async function renderControl(){
           <tbody>
             ${DB.supervisores.filter(s=> isAdmin || s.id===mySupervisorId).map(s=>{
               const pts = pointsOfSupervisor(s.id);
-              const auditedIds = new Set(audits.filter(a=>ratedItemsCount(a.ratings)===totalItemsCount()).map(a=>a.header.puntoId));
+              const auditedIds = new Set(audits.filter(a=>auditCompleta(a)).map(a=>a.header.puntoId));
               const auditedCount = pts.filter(p=>auditedIds.has(p.id)).length;
               const pct = pts.length ? ((auditedCount/pts.length)*100).toFixed(0) : "0";
               return `<tr>
@@ -6474,6 +6545,7 @@ const PuntoAudits = {
   async viewActa(auditId){
     const a = await ensureFullAudit(auditId);
     if(!a) return;
+    if(esExterna(a)){ ActaExterna.open(a); return; }
     current = a;
     document.getElementById("section-punto").classList.add("hidden");
     document.getElementById("section-auditorias").classList.remove("hidden");
@@ -7902,7 +7974,7 @@ const ControlPasswords = {
 
 function renderDirectorComplianceHtml(){
   const audits = DB.audits;
-  const auditedIds = new Set(audits.filter(a=>ratedItemsCount(a.ratings)===totalItemsCount()).map(a=>a.header.puntoId));
+  const auditedIds = new Set(audits.filter(a=>auditCompleta(a)).map(a=>a.header.puntoId));
   const pesoTipo = {A:3, B:2, C:1};
 
   const filas = DB.supervisores.map(s=>{
@@ -8070,7 +8142,7 @@ function renderDirectorIndicadores(){
   const conteoNacional = {A:0,B:0,C:0};
   DB.puntos.forEach(p=>{ conteoNacional[clasificarPunto(p)]++; });
 
-  const auditedIds = new Set(DB.audits.filter(a=>ratedItemsCount(a.ratings)===totalItemsCount()).map(a=>a.header.puntoId));
+  const auditedIds = new Set(DB.audits.filter(a=>auditCompleta(a)).map(a=>a.header.puntoId));
   const visitados = DB.puntos.filter(p=>auditedIds.has(p.id)).length;
   const porVisitar = totalPuntos - visitados;
 
@@ -8096,7 +8168,7 @@ function renderDirectorIndicadores(){
     const d = new Date(hoy.getFullYear(), hoy.getMonth()-i, 1);
     const ym = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`;
     mesesEtiquetas.push(MONTH_NAMES[d.getMonth()].slice(0,3));
-    auditoriasPorMes.push(DB.audits.filter(a=>ratedItemsCount(a.ratings)===totalItemsCount() && (a.header.fecha||"").startsWith(ym)).length);
+    auditoriasPorMes.push(DB.audits.filter(a=>auditCompleta(a) && (a.header.fecha||"").startsWith(ym)).length);
     hallazgosPorMes.push(DB.hallazgos.filter(h=>(h.fechaDeteccion||"").startsWith(ym)).length);
   }
 
@@ -8385,6 +8457,11 @@ const App = {
     Auth.onRoleChange();
   },
   async afterLogin(){
+    // Copia mínima del catálogo para que ActaOffline tenga puntos y supervisores al día si la nube se cae
+    try{
+      localStorage.setItem("medis_catalogo_v1", JSON.stringify({ts:Date.now(),
+        puntos: DB.puntos.filter(p=>p.codigo).map(p=>({c:p.codigo,n:p.nombre,d:p.departamento||"",ci:p.ciudad||"",t:p.tipoEstablecimiento||"",s:((DB.supervisores.find(x=>x.id===p.supervisorId)||{}).nombre)||""}))}));
+    }catch(_){}
     document.querySelector(".brandbar").classList.remove("hidden");
     document.getElementById("view-login").classList.add("hidden");
     const badge = document.getElementById("sessionBadge");
@@ -8578,6 +8655,7 @@ const App = {
   async openAudit(id){
     this.showMain("auditorias");
     const a = await ensureFullAudit(id);
+    if(a && esExterna(a)){ ActaExterna.open(a); return; }
     if(a){ current = a; renderForm(); this.show("form"); }
   },
   async backToLanding(){
@@ -8605,6 +8683,198 @@ const App = {
   }
 };
 
+/* =========================================================
+   ACTAS REALIZADAS SIN CONEXIÓN — registro y envío posterior
+   Funciona sin iniciar sesión y sin Supabase: guarda en este dispositivo (IndexedDB),
+   respalda los archivos en R2 y envía el acta a la app cuando la base vuelve a responder.
+   ========================================================= */
+const AO_PUNTOS = [{"c": "DC01", "n": "DROGUERIA MEDISFARMA DC01", "d": "VALLE DEL CAUCA", "ci": "TULUA", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "DC02", "n": "DROGUERIA MEDISFARMA DC02", "d": "VALLE DEL CAUCA", "ci": "TULUA", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M17", "n": "DROGUERIA MEDISFARMA M17", "d": "VALLE DEL CAUCA", "ci": "TULUA", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M18", "n": "DROGUERIA MEDISFARMA M18", "d": "VALLE DEL CAUCA", "ci": "BUENAVENTURA", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M20", "n": "DROGUERIA MEDISFARMA M20", "d": "VALLE DEL CAUCA", "ci": "JAMUNDI", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M21", "n": "DROGUERIA MEDISFARMA M21", "d": "VALLE DEL CAUCA", "ci": "CARTAGO", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M213", "n": "DROGUERIA MEDISFARMA M213", "d": "VALLE DEL CAUCA", "ci": "CALI", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M223", "n": "DROGUERIA MEDISFARMA M223", "d": "VALLE DEL CAUCA", "ci": "CALI", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M225", "n": "DROGUERIA MEDISFARMA M225", "d": "VALLE DEL CAUCA", "ci": "BUGA", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M249", "n": "DROGUERIA MEDISFARMA M249", "d": "VALLE DEL CAUCA", "ci": "PALMIRA", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M27", "n": "DROGUERIA MEDISFARMA M27", "d": "VALLE DEL CAUCA", "ci": "PALMIRA", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M29", "n": "DROGUERIA MEDISFARMA M29", "d": "VALLE DEL CAUCA", "ci": "FLORIDA", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M31", "n": "DROGUERIA MEDISFARMA M31", "d": "VALLE DEL CAUCA", "ci": "TULUA", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M33", "n": "DROGUERIA MEDISFARMA M33", "d": "VALLE DEL CAUCA", "ci": "CALI", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M87", "n": "DROGUERIA MEDISFARMA M87", "d": "VALLE DEL CAUCA", "ci": "YUMBO", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M88", "n": "DROGUERIA MEDISFARMA M88", "d": "VALLE DEL CAUCA", "ci": "GUACARI", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M89", "n": "DROGUERIA MEDISFARMA M89", "d": "VALLE DEL CAUCA", "ci": "GINEBRA", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M90", "n": "DROGUERIA MEDISFARMA M90", "d": "VALLE DEL CAUCA", "ci": "EL CERRITO", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M91", "n": "DROGUERIA MEDISFARMA M91", "d": "VALLE DEL CAUCA", "ci": "CALIMA-DARIEN", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M92", "n": "DROGUERIA MEDISFARMA M92", "d": "VALLE DEL CAUCA", "ci": "CANDELARIA", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M93", "n": "DROGUERIA MEDISFARMA M93", "d": "VALLE DEL CAUCA", "ci": "PRADERA", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M94", "n": "DROGUERIA MEDISFARMA M94", "d": "VALLE DEL CAUCA", "ci": "CALI", "t": "Farmacia-Droguería", "s": "LUIS ALBERTO GUEVARA"}, {"c": "N11", "n": "SURTIDROGAS FERNANDO IVAN N° 11", "d": "VALLE DEL CAUCA", "ci": "CALI", "t": "DROGUERIA", "s": "LUIS ALBERTO GUEVARA"}, {"c": "M34", "n": "DROGUERIA MEDISFARMA M34", "d": "BOYACA", "ci": "TUNJA", "t": "DROGUERIA", "s": "Daniela Bello"}, {"c": "M283", "n": "DROGUERIA MEDISFARMA M283", "d": "BOYACA", "ci": "DUITAMA", "t": "DROGUERIA", "s": "Daniela Bello"}, {"c": "M73", "n": "DROGUERIA MEDISFARMA M73", "d": "BOYACA", "ci": "SOGAMOSO", "t": "DROGUERIA", "s": "Daniela Bello"}, {"c": "M65", "n": "DROGUERIA MEDISFARMA M65", "d": "BOYACA", "ci": "SOATA", "t": "DROGUERIA", "s": "Daniela Bello"}, {"c": "M311", "n": "DROGUERIA MEDISFARMA M311", "d": "BOYACA", "ci": "GUICAN", "t": "DROGUERIA", "s": "Daniela Bello"}, {"c": "M313", "n": "DROGUERIA MEDISFARMA M313", "d": "BOYACA", "ci": "MIRAFLORES", "t": "DROGUERIA", "s": "Daniela Bello"}, {"c": "M314", "n": "DROGUERIA MEDISFARMA M314", "d": "BOYACA", "ci": "GUATEQUE", "t": "DROGUERIA", "s": "Daniela Bello"}, {"c": "M292", "n": "DROGUERIA MEDISFARMA M292", "d": "BOYACA", "ci": "GARAGOA", "t": "DROGUERIA", "s": "Daniela Bello"}, {"c": "M310", "n": "DROGUERIA MEDISFARMA M310", "d": "BOYACA", "ci": "VILLA DE LEYVA", "t": "DROGUERIA", "s": "Daniela Bello"}, {"c": "M286", "n": "DROGUERIA MEDISFARMA M286", "d": "BOYACA", "ci": "CHIQUINQUIRA", "t": "DROGUERIA", "s": "Daniela Bello"}, {"c": "M123", "n": "DROGUERIA MEDISFARMA M123", "d": "BOYACA", "ci": "MONIQUIRA", "t": "DROGUERIA", "s": "Daniela Bello"}, {"c": "M76", "n": "DROGUERIA MEDISFARMA M76", "d": "BOYACA", "ci": "PUERTO BOYACA", "t": "DROGUERIA", "s": "Daniela Bello"}, {"c": "M124", "n": "DROGUERIA MEDISFARMA M124", "d": "CAQUETA", "ci": "CARTAGENA DEL CHAIRA", "t": "Farmacia-Droguería", "s": "Yaneth Del Socorro Herrera"}, {"c": "M125", "n": "DROGUERIA MEDISFARMA M125", "d": "CAQUETA", "ci": "SAN VICENTE DEL CAGUAN", "t": "Farmacia-Droguería", "s": "Yaneth Del Socorro Herrera"}, {"c": "M126", "n": "DROGUERIA MEDISFARMA M126", "d": "CAQUETA", "ci": "PUERTO RICO", "t": "Farmacia-Droguería", "s": "Yaneth Del Socorro Herrera"}, {"c": "M129", "n": "DROGUERIA MEDISFARMA M129", "d": "CAQUETA", "ci": "EL PAUJIL", "t": "Farmacia-Droguería", "s": "Yaneth Del Socorro Herrera"}, {"c": "M130", "n": "DROGUERIA MEDISFARMA M130", "d": "CAQUETA", "ci": "EL DONCELLO", "t": "Farmacia-Droguería", "s": "Yaneth Del Socorro Herrera"}, {"c": "M133", "n": "DROGUERIA MEDISFARMA M133", "d": "CAQUETA", "ci": "SAN JOSE DEL FRAGUA", "t": "Farmacia-Droguería", "s": "Yaneth Del Socorro Herrera"}, {"c": "M02", "n": "DROGUERIA MEDISFARMA M02", "d": "CAQUETA", "ci": "FLORENCIA", "t": "Farmacia-Droguería", "s": "Yaneth Del Socorro Herrera"}, {"c": "M185", "n": "DROGUERIA MEDISFARMA M185", "d": "HUILA", "ci": "SAN AGUSTIN", "t": "Farmacia-Droguería", "s": "Yaneth Del Socorro Herrera"}, {"c": "M16", "n": "DROGUERIA MEDISFARMA M16", "d": "ANTIOQUIA", "ci": "MEDELLIN", "t": "DROGUERIA", "s": "Dahiana Reyes"}, {"c": "M43", "n": "DROGUERIA MEDISFARMA M43", "d": "CALDAS", "ci": "MANIZALES", "t": "DROGUERIA", "s": "Dahiana Reyes"}, {"c": "M46", "n": "DROGUERIA MEDISFARMA M46", "d": "QUINDIO", "ci": "ARMENIA", "t": "DROGUERIA", "s": "Dahiana Reyes"}, {"c": "SM107", "n": "DROGUERIA MEDISFARMA SM107", "d": "RISARALDA", "ci": "BELEN DE UMBRIA", "t": "DROGUERIA", "s": "Dahiana Reyes"}, {"c": "M108", "n": "DROGUERIA MEDISFARMA M216", "d": "RISARALDA", "ci": "DOSQUEBRADAS N216", "t": "DROGUERIA", "s": "Dahiana Reyes"}, {"c": "SM210", "n": "DROGUERIA MEDISFARMA SM210", "d": "RISARALDA", "ci": "GUATICA", "t": "DROGUERIA", "s": "Dahiana Reyes"}, {"c": "SM209", "n": "DROGUERIA MEDISFARMA SM209", "d": "RISARALDA", "ci": "LA VIRGINIA", "t": "DROGUERIA", "s": "Dahiana Reyes"}, {"c": "M42", "n": "DROGUERIA MEDISFARMA M42", "d": "RISARALDA", "ci": "PEREIRA", "t": "DROGUERIA", "s": "Dahiana Reyes"}, {"c": "M257", "n": "DROGUERIA MEDISFARMA N 257", "d": "RISARALDA", "ci": "PEREIRA", "t": "DROGUERIA", "s": "Dahiana Reyes"}, {"c": "M266", "n": "DROGUERIA MEDISFARMA M266", "d": "RISARALDA", "ci": "PEREIRA", "t": "DROGUERIA", "s": "Dahiana Reyes"}, {"c": "M267", "n": "DROGUERIA MEDISFARMA N 267", "d": "RISARALDA", "ci": "PEREIRA", "t": "DROGUERIA", "s": "Dahiana Reyes"}, {"c": "M214", "n": "DROGUERIA MEDISFARMA M214", "d": "RISARALDA", "ci": "PEREIRA -CUBA", "t": "DROGUERIA", "s": "Dahiana Reyes"}, {"c": "M212", "n": "DROGUERIA MEDISFARMA M212", "d": "RISARALDA", "ci": "PUEBLO RICO", "t": "DROGUERIA", "s": "Dahiana Reyes"}, {"c": "M211", "n": "DROGUERIA MEDISFARMA M211", "d": "RISARALDA", "ci": "QUINCHIA", "t": "DROGUERIA", "s": "Dahiana Reyes"}, {"c": "M160", "n": "DROGUERIA MEDISFARMA M160", "d": "TOLIMA", "ci": "ALVARADO", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M161", "n": "DROGUERIA MEDISFARMA M161", "d": "TOLIMA", "ci": "AMBALEMA", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M162", "n": "DROGUERIA MEDISFARMA M162", "d": "TOLIMA", "ci": "ANZOATEGUI", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M163", "n": "DROGUERIA MEDISFARMA M163", "d": "TOLIMA", "ci": "ARMERO GUAYABAL", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M164", "n": "DROGUERIA MEDISFARMA M164", "d": "TOLIMA", "ci": "ATACO", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M165", "n": "DROGUERIA MEDISFARMA M165", "d": "TOLIMA", "ci": "CAJAMARCA", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M166", "n": "DROGUERIA MEDISFARMA M166", "d": "TOLIMA", "ci": "CARMEN DE APICALA", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M167", "n": "DROGUERIA MEDISFARMA M167", "d": "TOLIMA", "ci": "CASABIANCA", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M168", "n": "DROGUERIA MEDISFARMA M168", "d": "TOLIMA", "ci": "CHAPARRAL", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M169", "n": "DROGUERIA MEDISFARMA M169", "d": "TOLIMA", "ci": "COYAIMA", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M170", "n": "DROGUERIA MEDISFARMA M170", "d": "TOLIMA", "ci": "CUNDAY", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M171", "n": "DROGUERIA MEDISFARMA M171", "d": "TOLIMA", "ci": "GUAMO", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M172", "n": "DROGUERIA MEDISFARMA M172", "d": "TOLIMA", "ci": "HONDA", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M15", "n": "DROGUERIA MEDISFARMA M15", "d": "TOLIMA", "ci": "IBAGUE", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M173", "n": "DROGUERIA MEDISFARMA M173", "d": "TOLIMA", "ci": "ICONONZO", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M174", "n": "DROGUERIA MEDISFARMA M174", "d": "TOLIMA", "ci": "LERIDA", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M175", "n": "DROGUERIA MEDISFARMA M175", "d": "TOLIMA", "ci": "LIBANO", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M176", "n": "DROGUERIA MEDISFARMA M176", "d": "TOLIMA", "ci": "MARIQUITA", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M226", "n": "DROGUERIA MEDISFARMA M226", "d": "TOLIMA", "ci": "ORTEGA", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M177", "n": "DROGUERIA MEDISFARMA M177", "d": "TOLIMA", "ci": "PALOCABILDO", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M178", "n": "DROGUERIA MEDISFARMA M178", "d": "TOLIMA", "ci": "PRADO", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M179", "n": "DROGUERIA MEDISFARMA M179", "d": "TOLIMA", "ci": "PURIFICACION", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M180", "n": "DROGUERIA MEDISFARMA M180", "d": "TOLIMA", "ci": "RIOBLANCO", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M181", "n": "DROGUERIA MEDISFARMA M181", "d": "TOLIMA", "ci": "ROVIRA", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M182", "n": "DROGUERIA MEDISFARMA M182", "d": "TOLIMA", "ci": "SAN ANTONIO", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "M183", "n": "DROGUERIA MEDISFARMA M183", "d": "TOLIMA", "ci": "VILLAHERMOSA", "t": "DROGUERIA", "s": "Martha Mejia"}, {"c": "N112", "n": "DROGUERIA MEDISFARMA N112", "d": "CAUCA", "ci": "BOLIVAR", "t": "DROGUERIA", "s": "Elizabeth Paz"}, {"c": "N117", "n": "DROGUERIA MEDISFARMA N117", "d": "CAUCA", "ci": "EL BORDO", "t": "DROGUERIA", "s": "Elizabeth Paz"}, {"c": "N184", "n": "DROGUERIA MEDISFARMA N184", "d": "CAUCA", "ci": "EL TAMBO", "t": "DROGUERIA", "s": "Elizabeth Paz"}, {"c": "N193", "n": "DROGUERIA MEDISFARMA N 193", "d": "CAUCA", "ci": "FLORENCIA", "t": "DROGUERIA", "s": "Elizabeth Paz"}, {"c": "N291", "n": "DROGUERIA MEDISFARMA N291", "d": "CAUCA", "ci": "LA HERRADURA", "t": "DROGUERIA", "s": "Elizabeth Paz"}, {"c": "N195", "n": "DROGUERIA MEDISFAFARMA N195", "d": "CAUCA", "ci": "LA SIERRA", "t": "DROGUERIA", "s": "Elizabeth Paz"}, {"c": "N145", "n": "DROGUERIA MEDISFARMA N145", "d": "CAUCA", "ci": "LA VEGA SAN MIGUEL", "t": "DROGUERIA", "s": "Elizabeth Paz"}, {"c": "N144", "n": "DROGUERIA MEDISFARMA N 144", "d": "CAUCA", "ci": "LA VEGA", "t": "DROGUERIA", "s": "Elizabeth Paz"}, {"c": "N146", "n": "DROGUERIA MEDISFARMA N146", "d": "CAUCA", "ci": "LOPEZ DE MICAY", "t": "DROGUERIA", "s": "Elizabeth Paz"}, {"c": "N118", "n": "DROGUERIA MEDISFARMA N 118", "d": "CAUCA", "ci": "MERCADERES", "t": "DROGUERIA", "s": "Elizabeth Paz"}, {"c": "N120", "n": "DROGUERIA MEDISFARMA N120", "d": "CAUCA", "ci": "ROSAS", "t": "DROGUERIA", "s": "Elizabeth Paz"}, {"c": "N316", "n": "DROGUERIA MEDISFARMA N316", "d": "CAUCA", "ci": "SAN JUAN DE VILLALOBOS", "t": "DROGUERIA", "s": "Elizabeth Paz"}, {"c": "N218", "n": "DROGUERIA MEDISFARMA N218", "d": "CAUCA", "ci": "SAN SEBASTIAN", "t": "DROGUERIA", "s": "Elizabeth Paz"}, {"c": "N270", "n": "DROGUERIA MEDISFARMA N270", "d": "CAUCA", "ci": "SANTA ROSA", "t": "DROGUERIA", "s": "Elizabeth Paz"}, {"c": "N158", "n": "DROGUERIA MEDISFARMAN158", "d": "CAUCA", "ci": "SUCRE", "t": "DROGUERIA", "s": "Elizabeth Paz"}, {"c": "N116", "n": "DROGUERIA MEDISFARMA N116", "d": "CAUCA", "ci": "TIMBIQUI", "t": "DROGUERIA", "s": "Elizabeth Paz"}, {"c": "N190", "n": "DROGUERIA MEDISFARMA N190", "d": "CAUCA", "ci": "ALMAGUER", "t": "DROGUERIA", "s": "Elizabeth Paz"}, {"c": "N137", "n": "DROGUERIA MEDISFARMA N137", "d": "CAUCA", "ci": "BALBOA", "t": "DROGUERIA", "s": "Elizabeth Paz"}, {"c": "M102", "n": "DROGUERIA MEDISFARMA M102", "d": "NARIÑO", "ci": "IPIALES", "t": "Droguería", "s": "WALT WHITMAN BENAVIDES"}, {"c": "M32", "n": "DROGUERIA MEDISFARMA M32", "d": "NARIÑO", "ci": "PASTO", "t": "Droguería", "s": "WALT WHITMAN BENAVIDES"}, {"c": "M104", "n": "DROGUERIA MEDISFARMA M104", "d": "NARIÑO", "ci": "LEIVA", "t": "Droguería", "s": "WALT WHITMAN BENAVIDES"}, {"c": "M103", "n": "DROGUERIA MEDISFARMA M103", "d": "NARIÑO", "ci": "SANDONA", "t": "Droguería", "s": "WALT WHITMAN BENAVIDES"}, {"c": "M100", "n": "DROGUERIA MEDISFARMA M100", "d": "NARIÑO", "ci": "TUMACO", "t": "Droguería", "s": "WALT WHITMAN BENAVIDES"}, {"c": "M101", "n": "DROGUERIA MEDISFARMA M101", "d": "NARIÑO", "ci": "EL CHARCO", "t": "Droguería", "s": "WALT WHITMAN BENAVIDES"}, {"c": "M106", "n": "DROGUERIA MEDISFARMA M106", "d": "NARIÑO", "ci": "MOSQUERA", "t": "Droguería", "s": "WALT WHITMAN BENAVIDES"}, {"c": "M204", "n": "DROGUERIA MEDISFARMA M204", "d": "NARIÑO", "ci": "LA TOLA", "t": "Droguería", "s": "WALT WHITMAN BENAVIDES"}, {"c": "M140", "n": "DROGUERIA MEDISFARMA M140", "d": "CAUCA", "ci": "CAJIBIO", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "M141", "n": "DROGUERIA MEDISFARMA M141", "d": "CAUCA", "ci": "CAJIBIO -ROSARIO", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "M143", "n": "DROGUERIA MEDISFARMA M143", "d": "CAUCA", "ci": "INZA", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "M148", "n": "DROGUERIA MEDISFARMA M148", "d": "CAUCA", "ci": "MORALES", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "M188", "n": "DROGUERIA MEDISFARMA M188", "d": "CAUCA", "ci": "PAEZ", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "M151", "n": "DROGUERIA MEDISFARMA M151", "d": "CAUCA", "ci": "PIENDAMO", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "M78", "n": "DROGUERIA MEDISFARMA M78", "d": "CAUCA", "ci": "PIENDAMO", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "M152", "n": "DROGUERIA MEDISFARMA M152", "d": "CAUCA", "ci": "POPAYAN", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "N31", "n": "DROGUERIA MEDISFARMA N31", "d": "CAUCA", "ci": "POPAYAN", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "M84", "n": "DROGUERIA MEDISFARMA M84", "d": "CAUCA", "ci": "POPAYAN", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "M85", "n": "DROGUERIA MEDISFARMA M85", "d": "CAUCA", "ci": "POPAYAN", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "M95", "n": "DROGUERIA MEDISFARMA M95", "d": "CAUCA", "ci": "POPAYAN", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "M220", "n": "DROGUERIA MEDISFARMA M220", "d": "CAUCA", "ci": "POPAYAN", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "M235", "n": "DROGUERIA MEDISFARMA M235", "d": "CAUCA", "ci": "SILVIA", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "M253", "n": "DROGUERIA MEDISFARMA M253", "d": "CAUCA", "ci": "PURACE", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "M153", "n": "DROGUERIA MEDISFARMA M153", "d": "CAUCA", "ci": "COCONUCO", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "M154", "n": "DROGUERIA MEDISFARMA M154", "d": "CAUCA", "ci": "SANTALETICIA", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "M77", "n": "DROGUERIA MEDISFARMA M77", "d": "CAUCA", "ci": "SILVIA", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "M159", "n": "DROGUERIA MEDISFARMA M159", "d": "CAUCA", "ci": "TIMBIO", "t": "DROGUERIA", "s": "Jackeline Ledesma"}, {"c": "M75", "n": "DROGUERIA MEDISFARMA M75", "d": "GUAJIRA", "ci": "RIOHACHA", "t": "Farmacia-Droguería", "s": "Manuel Esteban Ponce"}, {"c": "M256", "n": "DROGUERIA MEDISFARMA M256", "d": "GUAJIRA", "ci": "MANAURE", "t": "Farmacia-Droguería", "s": "Manuel Esteban Ponce"}, {"c": "M268", "n": "DROGUERIA MEDISFARMA M268", "d": "GUAJIRA", "ci": "URIBIA", "t": "Farmacia-Droguería", "s": "Manuel Esteban Ponce"}, {"c": "M299", "n": "DROGUERIA MEDISFARMA M299", "d": "GUAJIRA", "ci": "MAICAO", "t": "Farmacia-Droguería", "s": "Manuel Esteban Ponce"}, {"c": "M301", "n": "DROGUERIA MEDISFARMA M301", "d": "GUAJIRA", "ci": "HATONUEVO", "t": "Farmacia-Droguería", "s": "Manuel Esteban Ponce"}, {"c": "M300", "n": "DROGUERIA MEDISFARMA M300", "d": "GUAJIRA", "ci": "BARRANCAS", "t": "Farmacia-Droguería", "s": "Manuel Esteban Ponce"}, {"c": "M241", "n": "DROGUERIA MEDISFARMA M241", "d": "GUAJIRA", "ci": "FONSECA", "t": "Farmacia-Droguería", "s": "Manuel Esteban Ponce"}, {"c": "M302", "n": "DROGUERIA MEDISFARMA M302", "d": "GUAJIRA", "ci": "VILLANUEVA", "t": "Droguería", "s": "Manuel Esteban Ponce"}, {"c": "M303", "n": "DROGUERIA MEDISFARMA M303", "d": "GUAJIRA", "ci": "URUMITA", "t": "Farmacia-Droguería", "s": "Manuel Esteban Ponce"}, {"c": "M304", "n": "DROGUERIA MEDISFARMA M304", "d": "GUAJIRA", "ci": "DIBULLA", "t": "Farmacia-Droguería", "s": "Manuel Esteban Ponce"}, {"c": "M251", "n": "DROGUERIA MEDISFARMA M251", "d": "CUNDINAMARCA", "ci": "ANAPOIMA", "t": "DROGUERIA", "s": "Angie Marin"}, {"c": "M231", "n": "DROGUERIA MEDISFARMA M231", "d": "CUNDINAMARCA", "ci": "BOGOTA D.C", "t": "DROGUERIA", "s": "Angie Marin"}, {"c": "B10", "n": "BODEGA CENDIS", "d": "CUNDINAMARCA", "ci": "BOGOTA D.C", "t": "DROGUERIA", "s": "Angie Marin"}, {"c": "N.40", "n": "N.40", "d": "CUNDINAMARCA", "ci": "BOGOTA D.C", "t": "DROGUERIA", "s": "Angie Marin"}, {"c": "M.07", "n": "UBATE", "d": "CUNDINAMARCA", "ci": "UBATE", "t": "DROGUERIA", "s": "Angie Marin"}, {"c": "M239", "n": "DROGUERIA MEDISFARMA M239", "d": "CUNDINAMARCA", "ci": "PARATEBUENO", "t": "DROGUERIA", "s": "Angie Marin"}, {"c": "M244", "n": "DROGUERIA MEDISFARMA M244", "d": "CUNDINAMARCA", "ci": "TOCANCIPÁ", "t": "DROGUERIA", "s": "Angie Marin"}, {"c": "M250", "n": "DROGUERIA MEDISFARMA M250", "d": "VAUPES", "ci": "MITU", "t": "DROGUERIA", "s": "Angie Marin"}, {"c": "M259", "n": "DROGUERIA MEDISFARMA M259", "d": "CUNDINAMARCA", "ci": "FUSAGASUGA", "t": "DROGUERIA", "s": "Angie Marin"}, {"c": "M305", "n": "DROGUERIA MEDISFARMA M305", "d": "CUNDINAMARCA", "ci": "VILLETA", "t": "DROGUERIA", "s": "Angie Marin"}, {"c": "M306", "n": "DROGUERIA MEDISFARMA M306", "d": "CUNDINAMARCA", "ci": "GUADUAS", "t": "DROGUERIA", "s": "Angie Marin"}, {"c": "M307", "n": "DROGUERIA MEDISFARMA M307", "d": "CUNDINAMARCA", "ci": "RICAURTE", "t": "DROGUERIA", "s": "Angie Marin"}, {"c": "M308", "n": "DROGUERIA MEDISFARMA M308", "d": "CUNDINAMARCA", "ci": "BOJACA", "t": "DROGUERIA", "s": "Angie Marin"}, {"c": "M309", "n": "DROGUERIA MEDISFARMA M309", "d": "CUNDINAMARCA", "ci": "TENJO", "t": "DROGUERIA", "s": "Angie Marin"}, {"c": "M07", "n": "DROGUERIA MEDISFARMA M07", "d": "CUNDINAMARCA", "ci": "UBATE", "t": "", "s": "Angie Marin"}, {"c": "M79", "n": "DROGUERIA MEDISFARMA M79", "d": "CAUCA", "ci": "CALOTO", "t": "", "s": "Sandra Meza"}, {"c": "M82", "n": "DROGUERIA MEDISFARMA M82", "d": "CAUCA", "ci": "SANTANDER DE QUILICHAO", "t": "", "s": "Sandra Meza"}, {"c": "M96", "n": "DROGUERIA MEDISFARMA M96", "d": "CAUCA", "ci": "SANTANDER DE QUILICHAO", "t": "", "s": "Sandra Meza"}, {"c": "M111", "n": "DROGUERIA MEDISFARMA M111", "d": "CAUCA", "ci": "PUERTO TEJADA", "t": "", "s": "Sandra Meza"}, {"c": "M112", "n": "DROGUERIA MEDISFARMA M112", "d": "CAUCA", "ci": "BOLIVAR", "t": "", "s": "Elizabeth Paz"}, {"c": "M115", "n": "DROGUERIA MEDISFARMA M115", "d": "CAUCA", "ci": "PIENDAMO", "t": "", "s": "Jackeline Ledesma"}, {"c": "M116", "n": "DROGUERIA MEDISFARMA M116", "d": "CAUCA", "ci": "TIMBIQUI", "t": "", "s": "Elizabeth Paz"}, {"c": "M117", "n": "DROGUERIA MEDISFARMA M117", "d": "CAUCA", "ci": "EL BORDO", "t": "", "s": "Elizabeth Paz"}, {"c": "M118", "n": "DROGUERIA MEDISFARMA M118", "d": "CAUCA", "ci": "MERCADERES", "t": "", "s": "Elizabeth Paz"}, {"c": "M119", "n": "DROGUERIA MEDISFARMA M119", "d": "CAUCA", "ci": "CORINTO", "t": "", "s": "Sandra Meza"}, {"c": "M120", "n": "DROGUERIA MEDISFARMA M120", "d": "CAUCA", "ci": "ROSAS", "t": "", "s": "Elizabeth Paz"}, {"c": "M137", "n": "DROGUERIA MEDISFARMA M137", "d": "CAUCA", "ci": "BALBOA", "t": "", "s": "Elizabeth Paz"}, {"c": "M138", "n": "DROGUERIA MEDISFARMA M138", "d": "CAUCA", "ci": "BUENOS AIRES", "t": "", "s": "Sandra Meza"}, {"c": "M139", "n": "DROGUERIA MEDISFARMA M139", "d": "CAUCA", "ci": "BUENOS AIRES-TIMBA", "t": "", "s": "Sandra Meza"}, {"c": "M144", "n": "DROGUERIA MEDISFARMA M144", "d": "CAUCA", "ci": "LA VEGA", "t": "", "s": "Elizabeth Paz"}, {"c": "M145", "n": "DROGUERIA MEDISFARMA M145", "d": "CAUCA", "ci": "LA VEGA SAN MIGUEL", "t": "", "s": "Elizabeth Paz"}, {"c": "M146", "n": "DROGUERIA MEDISFARMA M146", "d": "CAUCA", "ci": "LOPEZ DE MICAY", "t": "", "s": "Elizabeth Paz"}, {"c": "M147", "n": "DROGUERIA MEDISFARMA M147", "d": "CAUCA", "ci": "MIRANDA", "t": "", "s": "Sandra Meza"}, {"c": "M149", "n": "DROGUERIA MEDISFARMA M149", "d": "CAUCA", "ci": "PADILLA", "t": "", "s": "Sandra Meza"}, {"c": "M156", "n": "DROGUERIA MEDISFARMA M156", "d": "CAUCA", "ci": "SANTANDER DE QUILICHAO", "t": "", "s": "Sandra Meza"}, {"c": "M157", "n": "DROGUERIA MEDISFARMA M157", "d": "CAUCA", "ci": "SUAREZ", "t": "", "s": "Sandra Meza"}, {"c": "M158", "n": "DROGUERIA MEDISFARMA M158", "d": "CAUCA", "ci": "SUCRE", "t": "", "s": "Elizabeth Paz"}, {"c": "M184", "n": "DROGUERIA MEDISFARMA M184", "d": "CAUCA", "ci": "EL TAMBO", "t": "", "s": "Elizabeth Paz"}, {"c": "M189", "n": "DROGUERIA MEDISFARMA M189", "d": "CAUCA", "ci": "CALDONO", "t": "", "s": "Sandra Meza"}, {"c": "M190", "n": "DROGUERIA MEDISFARMA M190", "d": "CAUCA", "ci": "ALMAGUER", "t": "", "s": "Elizabeth Paz"}, {"c": "M193", "n": "DROGUERIA MEDISFARMA M193", "d": "CAUCA", "ci": "FLORENCIA", "t": "", "s": "Elizabeth Paz"}, {"c": "M194", "n": "DROGUERIA MEDISFARMA M194", "d": "CAUCA", "ci": "GUACHENE", "t": "", "s": "Sandra Meza"}, {"c": "M195", "n": "DROGUERIA MEDISFARMA M195", "d": "CAUCA", "ci": "LA SIERRA", "t": "", "s": "Elizabeth Paz"}, {"c": "M197", "n": "DROGUERIA MEDISFARMA M197", "d": "CAUCA", "ci": "PUERTO TEJADA", "t": "", "s": "Sandra Meza"}, {"c": "M207", "n": "DROGUERIA MEDISFARMA M207", "d": "NARIÑO", "ci": "ROBERTO PAYAN", "t": "", "s": "WALT WHITMAN BENAVIDES"}, {"c": "M218", "n": "DROGUERIA MEDISFARMA M218", "d": "CAUCA", "ci": "SAN SEBASTIAN", "t": "", "s": "Elizabeth Paz"}, {"c": "M240", "n": "DROGUERIA MEDISFARMA M240", "d": "GUAJIRA", "ci": "SAN JUAN DE CESAR", "t": "", "s": "Manuel Esteban Ponce"}, {"c": "M245", "n": "DROGUERIA MEDISFARMA M245", "d": "SANTANDER", "ci": "BUCARAMANGA", "t": "", "s": "Angie Marin"}, {"c": "M252", "n": "DROGUERIA MEDISFARMA M252", "d": "CAUCA", "ci": "VILLA RICA", "t": "", "s": "Sandra Meza"}, {"c": "M265", "n": "DROGUERIA MEDISFARMA M265", "d": "TOLIMA", "ci": "IBAGUE", "t": "", "s": "Martha Mejia"}, {"c": "M270", "n": "DROGUERIA MEDISFARMA M270", "d": "CAUCA", "ci": "SANTA ROSA", "t": "", "s": "Elizabeth Paz"}, {"c": "M289", "n": "DROGUERIA MEDISFARMA M289", "d": "CAUCA", "ci": "POPAYAN", "t": "", "s": "Jackeline Ledesma"}, {"c": "M291", "n": "DROGUERIA MEDISFARMA M291", "d": "CAUCA", "ci": "LA HERRADURA", "t": "", "s": "Elizabeth Paz"}, {"c": "M316", "n": "DROGUERIA MEDISFARMA M316", "d": "CAUCA", "ci": "SAN JUAN DE VILLALOBOS", "t": "", "s": "Elizabeth Paz"}, {"c": "M317", "n": "DROGUERIA MEDISFARMA M317", "d": "VICHADA", "ci": "PUERTO CARREÑO", "t": "", "s": "Angie Marin"}, {"c": "M318", "n": "DROGUERIA MEDISFARMA M318", "d": "GUAJIRA", "ci": "ALBANIA", "t": "", "s": "Manuel Esteban Ponce"}, {"c": "N40", "n": "DROGUERIA MEDISFARMA N40", "d": "CUNDINAMARCA", "ci": "BOGOTA", "t": "", "s": "Angie Marin"}, {"c": "S11", "n": "DROGUERIA MEDISFARMA S11", "d": "VALLE DEL CAUCA", "ci": "CALI", "t": "", "s": "LUIS ALBERTO GUEVARA"}, {"c": "SM298", "n": "DROGUERIA MEDISFARMA SM298", "d": "BOLIVAR", "ci": "CARTAGENA DE INDIAS", "t": "", "s": "Manuel Esteban Ponce"}];
+const ActaOffline = (function(){
+  const $ = id => document.getElementById(id);
+  const norm = s => String(s||"").normalize("NFD").replace(/[̀-ͯ]/g,"").toLowerCase().replace(/\s+/g," ").trim();
+  const hoy = () => { const d=new Date(); d.setMinutes(d.getMinutes()-d.getTimezoneOffset()); return d.toISOString().slice(0,10); };
+  let HALL = [], syncing = false, db = null, timer = null;
+
+  function catalogo(){
+    const map = {}; AO_PUNTOS.forEach(p=>map[p.c]=p);
+    try{ const c = JSON.parse(localStorage.getItem("medis_catalogo_v1")||"null"); if(c&&Array.isArray(c.puntos)) c.puntos.forEach(p=>{ if(p.c) map[p.c]=Object.assign({},map[p.c]||{},p); }); }catch(_){}
+    try{ DB.puntos.forEach(p=>{ if(p.codigo) map[p.codigo]=Object.assign({},map[p.codigo]||{},{c:p.codigo,n:p.nombre,d:p.departamento||"",ci:p.ciudad||"",t:p.tipoEstablecimiento||"",s:((DB.supervisores.find(x=>x.id===p.supervisorId)||{}).nombre)||(map[p.codigo]||{}).s||""}); }); }catch(_){}
+    return Object.values(map);
+  }
+  /* ---- IndexedDB ---- */
+  function dbOpen(){ return new Promise((res,rej)=>{ if(db) return res(db); const r=indexedDB.open("medis_actas_externas",1); r.onupgradeneeded=()=>r.result.createObjectStore("actas",{keyPath:"id"}); r.onsuccess=()=>{db=r.result;res(db)}; r.onerror=()=>rej(r.error); }); }
+  async function all(){ const d=await dbOpen(); return new Promise((res,rej)=>{ const r=d.transaction("actas").objectStore("actas").getAll(); r.onsuccess=()=>res(r.result||[]); r.onerror=()=>rej(r.error); }); }
+  async function put(a){ const d=await dbOpen(); return new Promise((res,rej)=>{ const t=d.transaction("actas","readwrite"); t.objectStore("actas").put(a); t.oncomplete=()=>res(); t.onerror=()=>rej(t.error); }); }
+  async function del(id){ const d=await dbOpen(); return new Promise((res,rej)=>{ const t=d.transaction("actas","readwrite"); t.objectStore("actas").delete(id); t.oncomplete=()=>res(); t.onerror=()=>rej(t.error); }); }
+
+  function msg(t,k){ const m=$("aoMsg"); if(m) m.innerHTML = t?`<div class="ao-msg ${k||"info"}">${t}</div>`:""; }
+
+  /* ---- Interfaz ---- */
+  function open(){
+    let ov = $("aoOv");
+    if(!ov){ ov=document.createElement("div"); ov.id="aoOv"; document.body.appendChild(ov); }
+    const sups = Array.from(new Set(catalogo().map(p=>p.s).filter(Boolean))).sort((a,b)=>a.localeCompare(b,"es"));
+    ov.innerHTML = `<div class="ao-wrap">
+      <div class="ao-head"><div><h2>📥 Cargar acta realizada</h2><div class="ao-sub">Visitas hechas sin conexión · se conserva la fecha de la visita y los hallazgos</div></div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span class="ao-chip" id="aoNube">Verificando…</span><span class="ao-chip" id="aoCola">0 pendientes</span><button class="btn btn-ghost btn-sm" onclick="ActaOffline.close()">✕ Cerrar</button></div></div>
+      <div class="ao-card"><h3>1. Datos del acta</h3>
+        <p class="ao-hint">La información se guarda en este dispositivo y se envía sola a la app cuando haya conexión. Puedes cerrar sin perder nada.</p>
+        <div class="ao-grid">
+          <div><label>Supervisor que realizó la visita *</label><select id="aoSup" onchange="ActaOffline.filtrar()"><option value="">— Selecciona —</option>${sups.map(s=>`<option>${esc(s)}</option>`).join("")}</select></div>
+          <div><label>Punto de dispensación *</label><input id="aoBuscar" placeholder="Buscar por código, nombre o ciudad…" oninput="ActaOffline.filtrar()"><select id="aoPunto" size="5" style="margin-top:6px"></select>
+            <label style="font-weight:400;margin-top:4px"><input type="checkbox" id="aoTodos" style="width:auto" onchange="ActaOffline.filtrar()"> Ver puntos de todos los supervisores</label></div>
+          <div><label>Fecha de la visita *</label><input type="date" id="aoFecha" max="${hoy()}"></div>
+          <div><label>Hora (opcional)</label><input type="time" id="aoHora"></div>
+          <div><label>N° de acta *</label><input id="aoActa" placeholder="Ej. 31"></div></div>
+        <div style="margin-top:12px"><label>Archivo(s) del acta * (PDF o fotos del acta firmada)</label><input type="file" id="aoArchivos" accept=".pdf,image/*" multiple onchange="ActaOffline.infoArchivos()"><div class="ao-files" id="aoArchInfo"></div></div></div>
+      <div class="ao-card"><h3>2. Hallazgos encontrados</h3>
+        <p class="ao-hint">Escoge el ítem del formato FR-AT-260 y su calificación. Estos hallazgos entran al seguimiento con la fecha de la visita.</p>
+        <div id="aoHList"></div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><button class="btn btn-ghost btn-sm" onclick="ActaOffline.addH()">＋ Agregar hallazgo</button>
+          <label style="margin:0;font-weight:600"><input type="checkbox" id="aoSinH" style="width:auto" onchange="ActaOffline.renderH()"> La visita no tuvo hallazgos</label></div>
+        <div style="margin-top:12px"><label>Observaciones generales (opcional)</label><textarea id="aoObs"></textarea></div></div>
+      <div class="ao-card"><button class="btn btn-primary" id="aoGuardar" onclick="ActaOffline.guardar()">💾 Guardar acta</button> <span class="ao-hint">Se guarda aquí primero y luego se envía a la app automáticamente.</span><div id="aoMsg"></div></div>
+      <div class="ao-card"><h3>Actas registradas en este dispositivo</h3>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0"><button class="btn btn-primary btn-sm" onclick="ActaOffline.sync(true)">🔄 Enviar pendientes ahora</button><button class="btn btn-ghost btn-sm" onclick="ActaOffline.csv()">⬇ Exportar listado (CSV)</button><button class="btn btn-ghost btn-sm" onclick="ActaOffline.respaldo()">⬇ Respaldo completo (.json)</button></div>
+        <div id="aoLista"></div></div></div>`;
+    ov.style.display = "block";
+    HALL = []; filtrar(); renderH(); pintar(); sync(false);
+  }
+  function close(){ const ov=$("aoOv"); if(ov) ov.style.display="none"; }
+  function infoArchivos(){ $("aoArchInfo").innerHTML = Array.from($("aoArchivos").files).map(f=>`📎 ${esc(f.name)} (${(f.size/1048576).toFixed(1)} MB)`).join("<br>"); }
+  function filtrar(){
+    const sup=$("aoSup").value, q=norm($("aoBuscar").value), todos=$("aoTodos").checked, prev=$("aoPunto").value;
+    let l = catalogo().filter(p=>todos||!sup||p.s===sup);
+    if(q) l = l.filter(p=>norm(p.c+" "+p.n+" "+p.ci+" "+p.d).includes(q));
+    l.sort((a,b)=>((a.ci||"")+a.n).localeCompare((b.ci||"")+b.n,"es"));
+    $("aoPunto").innerHTML = l.map(p=>`<option value="${esc(p.c)}">${esc(p.c)} · ${esc(p.n)} · ${esc(p.ci||"")}</option>`).join("") || `<option value="">Sin resultados (activa "Ver puntos de todos los supervisores")</option>`;
+    if(prev && l.some(p=>p.c===prev)) $("aoPunto").value=prev;
+  }
+  function addH(){ HALL.push({n:"",rating:"AR",obs:""}); $("aoSinH").checked=false; renderH(); }
+  function delH(i){ HALL.splice(i,1); renderH(); }
+  function setH(i,k,v){ HALL[i][k]=v; if(k==="n") renderH(); }
+  function renderH(){
+    const used = new Set(HALL.map(h=>h.n));
+    $("aoHList").innerHTML = HALL.map((h,i)=>{
+      let it=null; SECTIONS.forEach(s=>{ const x=s.items.find(y=>y.n===h.n); if(x) it=x; });
+      let opts = `<option value="">— Escoge el ítem del formato —</option>`;
+      SECTIONS.filter(s=>s.scored).forEach(s=>{ opts += `<optgroup label="${esc(s.id+". "+s.title)}">`+s.items.map(x=>`<option value="${x.n}" ${x.n===h.n?"selected":""} ${used.has(x.n)&&x.n!==h.n?"disabled":""}>${x.n} · ${esc(x.t.slice(0,95))}…</option>`).join("")+`</optgroup>`; });
+      return `<div class="ao-h"><div class="ao-top"><div><label>Ítem *</label><select onchange="ActaOffline.setH(${i},'n',this.value)">${opts}</select></div>
+        <div><label>Calificación *</label><select onchange="ActaOffline.setH(${i},'rating',this.value)"><option value="AR" ${h.rating==="AR"?"selected":""}>Con requerimiento</option><option value="I" ${h.rating==="I"?"selected":""}>Inaceptable</option></select></div>
+        <div><button class="btn btn-danger btn-sm" onclick="ActaOffline.delH(${i})">✕ Quitar</button></div></div>
+        ${it?`<div class="ao-itx"><strong>${esc((it.crit||"").toUpperCase())}</strong> · ${esc(it.t)}</div>`:""}
+        <label>Descripción del hallazgo / observación</label><textarea oninput="ActaOffline.HALL()[${i}].obs=this.value">${esc(h.obs)}</textarea></div>`;
+    }).join("") || `<p class="ao-hint">Aún no has agregado hallazgos.</p>`;
+  }
+  async function guardar(){
+    msg("");
+    const supN=$("aoSup").value, cod=$("aoPunto").value, fecha=$("aoFecha").value, acta=$("aoActa").value.trim(), files=Array.from($("aoArchivos").files);
+    if(!supN) return msg("Selecciona el supervisor.","bad");
+    if(!cod) return msg("Selecciona el punto de dispensación.","bad");
+    if(!fecha) return msg("Indica la fecha de la visita.","bad");
+    if(fecha>hoy()) return msg("La fecha de la visita no puede ser futura.","bad");
+    if(!acta) return msg("Indica el número del acta.","bad");
+    if(!files.length) return msg("Adjunta el archivo del acta (PDF o fotos).","bad");
+    for(const f of files){ if(f.size>25*1048576) return msg(`El archivo "${esc(f.name)}" pesa más de 25 MB.`,"bad"); }
+    if(!HALL.length && !$("aoSinH").checked) return msg('Agrega los hallazgos o marca "La visita no tuvo hallazgos".',"bad");
+    if(HALL.some(h=>!h.n)) return msg("Hay un hallazgo sin ítem escogido.","bad");
+    const p = catalogo().find(x=>x.c===cod);
+    const ex = await all();
+    if(ex.some(x=>x.puntoCodigo===cod && String(x.acta)===acta && x.fecha===fecha)) return msg("Ya registraste en este dispositivo un acta con ese punto, número y fecha.","bad");
+    const rec = { id:"ext"+Date.now().toString(36)+Math.random().toString(36).slice(2,6), supervisorNombre:supN, puntoCodigo:cod, puntoNombre:p?p.n:cod, ciudad:p?p.ci:"", departamento:p?p.d:"", tipo:p?p.t:"",
+      fecha, hora:$("aoHora").value||"", acta, obsGeneral:$("aoObs").value.trim(), hallazgos:HALL.map(h=>({n:h.n,rating:h.rating,obs:(h.obs||"").trim()})),
+      archivos:files.map(f=>({name:f.name,type:f.type,size:f.size,blob:f,url:""})), creadaAt:new Date().toISOString(), estado:"pendiente", error:"" };
+    try{ await put(rec); }catch(e){ return msg("No se pudo guardar en este dispositivo: "+esc(e.message||e),"bad"); }
+    HALL=[]; $("aoActa").value=""; $("aoArchivos").value=""; $("aoArchInfo").innerHTML=""; $("aoObs").value=""; $("aoSinH").checked=false; renderH();
+    msg("✅ Acta guardada en este dispositivo. Se enviará a la app automáticamente cuando haya conexión.","ok");
+    await pintar(); sync(false);
+  }
+  async function pintar(){
+    const l=$("aoLista"); let list=[]; try{ list=(await all()).sort((a,b)=>(b.fecha+b.creadaAt).localeCompare(a.fecha+a.creadaAt)); }catch(_){}
+    const pend=list.filter(a=>a.estado!=="enviada").length;
+    if($("aoCola")){ $("aoCola").textContent=pend+(pend===1?" pendiente":" pendientes"); $("aoCola").className="ao-chip "+(pend?"warn":"ok"); }
+    if(!l) return;
+    l.innerHTML = !list.length ? `<p class="ao-hint">Todavía no has registrado actas en este dispositivo.</p>` :
+      `<div style="overflow:auto"><table class="ao-t"><thead><tr><th>Fecha visita</th><th>Acta</th><th>Punto</th><th>Supervisor</th><th>Hallazgos</th><th>Estado</th><th></th></tr></thead><tbody>`+
+      list.map(a=>{ const st=a.estado==="enviada"?`<span class="ao-st ok">✓ Enviada a la app</span>`:(a.error?`<span class="ao-st err">Pendiente · ${esc(a.error)}</span>`:`<span class="ao-st pend">⏳ Pendiente de enviar</span>`);
+        const links=(a.archivos||[]).map(f=>f.url?`<a href="${esc(f.url)}" target="_blank" rel="noopener">📎 ${esc(f.name)}</a>`:`📎 ${esc(f.name)}`).join("<br>");
+        return `<tr><td>${esc(a.fecha)}${a.hora?" "+esc(a.hora):""}</td><td><strong>${esc(a.acta)}</strong><div class="ao-files">${links}</div></td><td>${esc(a.puntoCodigo)}<div class="ao-hint">${esc(a.puntoNombre)}</div></td><td>${esc(a.supervisorNombre)}</td><td>${a.hallazgos.length}</td><td>${st}</td>
+        <td>${a.estado!=="enviada"?`<button class="btn btn-danger btn-sm" onclick="ActaOffline.eliminar('${a.id}')">Eliminar</button>`:""}</td></tr>`; }).join("")+`</tbody></table></div>`;
+  }
+  async function eliminar(id){ if(!confirm("¿Eliminar esta acta pendiente de este dispositivo? No se ha enviado a la app.")) return; await del(id); pintar(); }
+
+  /* ---- Envío ---- */
+  function chip(ok,t){ const c=$("aoNube"); if(c){ c.textContent=t; c.className="ao-chip "+(ok?"ok":"bad"); } }
+  async function r2(file,key){
+    const res = await fetch(`${R2_UPLOAD_URL}?key=${encodeURIComponent(key)}`,{method:"POST",headers:{"Content-Type":file.type||"application/octet-stream","X-Upload-Key":R2_UPLOAD_KEY},body:file});
+    if(!res.ok) throw new Error("No se pudo subir el archivo ("+res.status+")");
+    return `${R2_PUBLIC_BASE}/${key}`;
+  }
+  async function leer(key){ const {data,error}=await supabaseClient.from("app_data").select("value").eq("key",key).maybeSingle(); if(error) throw error; return data&&data.value?data.value:[]; }
+  async function subirArchivos(a){
+    for(let i=0;i<a.archivos.length;i++){ const f=a.archivos[i]; if(f.url) continue;
+      const ext=(f.name.split(".").pop()||"bin").toLowerCase().replace(/[^a-z0-9]/g,"");
+      f.url = await r2(f.blob,`auditorias/${a.id}/acta_${i+1}.${ext}`); await put(a); }
+  }
+  async function sync(manual){
+    if(syncing) return; syncing=true;
+    try{
+      const pend=(await all()).filter(a=>a.estado!=="enviada");
+      if(!pend.length){ if(manual) msg("No hay actas pendientes.","info"); return; }
+      for(const a of pend){ try{ await subirArchivos(a); }catch(_){} } // respaldo en R2, independiente de Supabase
+      pintar();
+      if(typeof supabaseClient==="undefined" || !supabaseClient){ chip(false,"Sin conexión"); if(manual) msg("Aún no hay conexión con la base de datos. Las actas siguen guardadas aquí.","bad"); return; }
+      let puntos, sups;
+      try{ puntos=await leer(MASTER_KEYS.puntos); sups=await leer(MASTER_KEYS.supervisores); if(!Array.isArray(puntos)||!puntos.length) throw new Error("sin datos"); chip(true,"Conectado a la app"); }
+      catch(e){ chip(false,"Base de datos no disponible"); if(manual) msg("La base de datos aún no responde (puede seguir restringida). Las actas siguen guardadas aquí y se reintentará sola.","bad"); return; }
+      let ok=0, fail=0;
+      for(const a of pend){
+        try{
+          const punto=puntos.find(p=>norm(p.codigo)===norm(a.puntoCodigo));
+          if(!punto) throw new Error("El punto "+a.puntoCodigo+" no existe en la app (pide crearlo)");
+          const sup=sups.find(s=>norm(s.nombre)===norm(a.supervisorNombre))||sups.find(s=>s.id===punto.supervisorId);
+          await subirArchivos(a);
+          const visita=new Date(a.fecha+"T"+(a.hora||"08:00")+":00").toISOString(), ratings={}, obs={};
+          a.hallazgos.forEach(h=>{ ratings[h.n]=h.rating; obs[h.n]=h.obs||""; });
+          const audit=blankAudit(); audit.id=a.id; audit.createdAt=visita; audit.horaInicio=visita;
+          Object.assign(audit.header,{ciudad:punto.ciudad||a.ciudad||"",fecha:a.fecha,acta:a.acta,tipoEstablecimiento:punto.tipoEstablecimiento||a.tipo||"",entidadTerritorial:punto.departamento||a.departamento||"",
+            motivoVisita:"Acta realizada sin conexión y cargada posteriormente",auditorNombre:a.supervisorNombre,establecimientoNombre:punto.nombre||a.puntoNombre,origen:"externa",puntoId:punto.id,supervisorId:sup?sup.id:(punto.supervisorId||"")});
+          Object.assign(audit,{ratings,obs,estadoRevision:"Enviada",enviadaAt:new Date().toISOString(),origen:"externa",cargadaAt:new Date().toISOString(),puntoCodigo:a.puntoCodigo,obsGeneral:a.obsGeneral||"",
+            actaArchivos:a.archivos.map(f=>({nombre:f.name,tipo:f.type,url:f.url}))});
+          const {error}=await supabaseClient.from("app_data").upsert({key:STORAGE_PREFIX+a.id,value:audit,updated_at:new Date().toISOString()});
+          if(error) throw error;
+          const idx=DB.audits.findIndex(x=>x.id===a.id); if(idx<0) DB.audits.push(audit);
+          try{
+            const nt=await leer(MASTER_KEYS.notificaciones), nid="ntf-"+a.id;
+            if(Array.isArray(nt) && !nt.some(n=>n.id===nid)){
+              nt.unshift({id:nid,mensaje:`${a.supervisorNombre} cargó el acta N° ${a.acta} del punto ${audit.header.establecimientoNombre} (visita del ${a.fecha}, realizada sin conexión) con ${a.hallazgos.length} hallazgo(s). Requiere validación.`,forRole:"admin",forSupervisorId:"",accion:{tipo:"acta",auditId:a.id},icono:"📥",leida:false,createdAt:new Date().toISOString()});
+              await supabaseClient.from("app_data").upsert({key:MASTER_KEYS.notificaciones,value:nt.slice(0,300),updated_at:new Date().toISOString()});
+            }
+          }catch(_){}
+          a.estado="enviada"; a.error=""; a.syncedAt=new Date().toISOString(); await put(a); ok++;
+        }catch(e){ a.error=String(e&&e.message||e).slice(0,120); await put(a); fail++; }
+      }
+      if(manual||ok||fail) msg(`${ok?`✅ ${ok} acta(s) enviada(s) a la app. `:""}${fail?`⚠️ ${fail} acta(s) no se pudieron enviar (revisa el estado en la lista).`:""}`,fail?"bad":"ok");
+    } finally { syncing=false; pintar(); }
+  }
+  /* ---- Exportar ---- */
+  function bajar(nombre,blob){ const u=URL.createObjectURL(blob), x=document.createElement("a"); x.href=u; x.download=nombre; x.click(); setTimeout(()=>URL.revokeObjectURL(u),2000); }
+  async function csv(){
+    const q=v=>'"'+String(v==null?"":v).replace(/"/g,'""')+'"', rows=[["Fecha visita","Hora","N° acta","Código punto","Punto","Ciudad","Supervisor","Ítem","Calificación","Hallazgo","Estado envío","Archivo"]];
+    (await all()).forEach(a=>{ const f=(a.archivos||[]).map(x=>x.url||x.name).join(" | ");
+      if(!a.hallazgos.length) rows.push([a.fecha,a.hora,a.acta,a.puntoCodigo,a.puntoNombre,a.ciudad,a.supervisorNombre,"","","Sin hallazgos",a.estado,f]);
+      a.hallazgos.forEach(h=>rows.push([a.fecha,a.hora,a.acta,a.puntoCodigo,a.puntoNombre,a.ciudad,a.supervisorNombre,h.n,h.rating==="I"?"Inaceptable":"Con requerimiento",h.obs,a.estado,f])); });
+    bajar("actas_cargadas_"+hoy()+".csv",new Blob(["﻿"+rows.map(r=>r.map(q).join(";")).join("\r\n")],{type:"text/csv;charset=utf-8"}));
+  }
+  async function respaldo(){
+    const out=[]; for(const a of await all()){ const archivos=[]; for(const f of a.archivos||[]){ const b64=await new Promise(res=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=()=>res("");r.readAsDataURL(f.blob);}); archivos.push({name:f.name,type:f.type,size:f.size,url:f.url,dataUri:b64}); } out.push(Object.assign({},a,{archivos})); }
+    bajar("respaldo_actas_"+hoy()+".json",new Blob([JSON.stringify(out)],{type:"application/json"}));
+  }
+  /* Reintento automático mientras la app esté abierta (sirve también cuando la nube vuelve y alguien entra a la app) */
+  function iniciarAuto(){ if(timer) return; timer=setInterval(()=>sync(false),120000); window.addEventListener("online",()=>sync(false)); setTimeout(()=>sync(false),4000); }
+  return {open,close,filtrar,addH,delH,setH,renderH,guardar,eliminar,sync,csv,respaldo,infoArchivos,iniciarAuto,HALL:()=>HALL};
+})();
+
 async function bootstrap(){
   const brandLogo = document.getElementById("brandLogo");
   if(brandLogo) brandLogo.src = LOGO_DATA_URI;
@@ -8622,6 +8892,7 @@ async function bootstrap(){
     }
   }
   await App.init();
+  ActaOffline.iniciarAuto();
 }
 bootstrap();
 </script>
