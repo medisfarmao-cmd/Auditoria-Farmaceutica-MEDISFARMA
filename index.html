@@ -519,6 +519,7 @@ canvas.sigpad{
 #aoOv .ao-files{font-size:12px;margin-top:6px;color:#5b6b7c;}
 #aoOv .ao-msg{padding:10px 12px;border-radius:8px;font-size:13px;margin:10px 0;}#aoOv .ao-msg.ok{background:#e6f4cf;color:#2d5200;}#aoOv .ao-msg.bad{background:#fde7e7;color:#c62828;}#aoOv .ao-msg.info{background:#e3f0ff;color:#005898;}
 .tag-cargada{display:inline-block;background:#e3f0ff;color:#005898;border:1px solid #005898;border-radius:10px;padding:1px 8px;font-size:10.5px;font-weight:800;letter-spacing:.3px;white-space:nowrap;vertical-align:middle;}
+.tag-cerrado{display:inline-block;background:#fde7e7;color:#c62828;border:1px solid #c62828;border-radius:10px;padding:1px 8px;font-size:10.5px;font-weight:800;white-space:nowrap;vertical-align:middle;}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
@@ -1962,9 +1963,14 @@ function blankPoint(){
     horarioAtencion:"", contratoQueAtiende:"", numeroUsuariosAsignados:"",
     habilitacion:"", fechaHabilitacion:"", matriculaMercantil:"", areaLocal:"",
     colaboradores:{directorTecnico:0, auxiliarFarmacia:0, orientador:0, auxiliarAdministrativo:0, mensajeros:0},
-    sillasSalaEspera:"", casillasAtencion:""
+    sillasSalaEspera:"", casillasAtencion:"",
+    estadoOperacion:"Activo", cerradoAt:"", cerradoMotivo:"", reactivadoAt:""
   };
 }
+/* Un punto cerrado conserva todo su historial (actas, hallazgos, documentos) pero sale de la operación del día a día. */
+function puntoCerrado(p){ return !!p && p.estadoOperacion==="Cerrado"; }
+function puntosOperativos(){ return DB.puntos.filter(p=>!puntoCerrado(p)); }
+function tagCerrado(p){ return puntoCerrado(p) ? ' <span class="tag-cerrado" title="Punto cerrado segun el diagnostico: conserva su historial">CERRADO</span>' : ""; }
 function blankVisit(){ return {id:uid("v"), supervisorId:"", pointId:"", fecha:"", hora:"", estado:"Programada", notas:"", auditId:""}; }
 
 /* ---- Solicitudes de edición de puntos (flujo de aprobación) ---- */
@@ -2045,13 +2051,49 @@ function cellToPhoneStr(raw){
 /* Diagnóstico compartido con las herramientas externas (turnos, rechazos, informe).
    Se guarda en app_data (master:diagnostico) y se entrega a los iframes por localStorage
    (mismo origen) y postMessage. */
+/* Los datos pesados (diagnóstico y reportes de turnos) se guardan en R2, que no consume el egress de Supabase.
+   En Supabase queda solo el puntero (unos pocos bytes). Si R2 no está disponible, se vuelve al método anterior. */
+const R2Store = {
+  ok:null,
+  async put(key, text){
+    try{
+      const gz = typeof CompressionStream!=="undefined"
+        ? await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).blob()
+        : new Blob([text]);
+      const z = typeof CompressionStream!=="undefined" ? 1 : 0;
+      const k = key + (z?".gz":"");
+      const res = await fetch(`${R2_UPLOAD_URL}?key=${encodeURIComponent(k)}`,{method:"POST",headers:{"Content-Type":"application/octet-stream","X-Upload-Key":R2_UPLOAD_KEY},body:gz});
+      if(!res.ok) throw new Error("R2 "+res.status);
+      const url = `${R2_PUBLIC_BASE}/${k}`;
+      const prueba = await this.get(url, z);   // comprobamos que se pueda volver a leer (CORS incluido)
+      if(prueba==null) throw new Error("R2 no se puede leer desde la app (falta permiso CORS en el bucket)");
+      this.ok = true;
+      return {url, z};
+    }catch(e){ console.warn("R2 no disponible, se usa la base de datos:", e); this.ok = false; return null; }
+  },
+  async get(url, z){
+    try{
+      const res = await fetch(url + (url.includes("?")?"&":"?") + "v=" + Date.now(), {cache:"no-store"});
+      if(!res.ok) throw new Error("R2 "+res.status);
+      if(!z) return await res.text();
+      const buf = await res.blob();
+      return await new Response(buf.stream().pipeThrough(new DecompressionStream("gzip"))).text();
+    }catch(e){ console.warn("No se pudo leer de R2:", e); return null; }
+  }
+};
+
 const DiagTools = {
   KEY:"master:diagnostico", LS:"medis_diag_v1", cache:null, loaded:false,
   async ensure(force){
     if(this.loaded && !force) return this.cache;
     const v = await loadMaster(this.KEY, true);
     this.loaded = true;
-    if(v && Array.isArray(v.rows) && v.rows.length) this.cache = v;
+    if(v && Array.isArray(v.rows) && v.rows.length) this.cache = v;                       // formato anterior: filas en la base
+    else if(v && v.url){                                                                   // formato nuevo: filas en R2
+      const txt = await R2Store.get(v.url, v.z);
+      if(txt){ try{ this.cache = Object.assign({}, v, {rows:JSON.parse(txt)}); }catch(_){} }
+      if(!this.cache){ try{ const l = JSON.parse(localStorage.getItem(this.LS)||"null"); if(l && l.ts===v.ts) this.cache = l; }catch(_){} }
+    }
     this.persistLocal(); this.renderStatus();
     return this.cache;
   },
@@ -2062,6 +2104,22 @@ const DiagTools = {
     const el = document.getElementById("diagToolsStatus"); if(!el) return;
     const c = this.cache;
     el.textContent = c ? `Vigente: ${c.name||"diagnóstico"} · ${c.n||"?"} filas · cargado ${c.ts?new Date(c.ts).toLocaleString("es-CO"):""}${c.by?" por "+c.by:""}` : "Aún no hay diagnóstico cargado aquí: las herramientas usan el que traen por defecto.";
+  },
+  /* Deja el diagnóstico vigente para Turnos, Rechazos e Informe. Devuelve true/false; no pregunta nada. */
+  async applyFile(file){
+    if(!file || typeof XLSX === "undefined") return false;
+    const wb = XLSX.read(await file.arrayBuffer(), {type:"array"});
+    const sn = wb.SheetNames.find(n=>/DIRECTORIO$/i.test(n.trim())) || wb.SheetNames[0];
+    let rows = XLSX.utils.sheet_to_json(wb.Sheets[sn], {header:1, raw:false, defval:""});
+    const T = v=>String(v==null?"":v).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toUpperCase().trim();
+    const hi = rows.slice(0,10).findIndex(r=>r.some(v=>T(v)==="BODEGA") && r.some(v=>T(v)==="ESTADO"));
+    if(hi<0) return false;
+    rows = rows.map(r=>{ r=r.map(v=>typeof v==="string"?v.trim():v); while(r.length && (r[r.length-1]===""||r[r.length-1]==null)) r.pop(); return r; }).filter(r=>r.length);
+    const cache = {name:file.name, ts:new Date().toISOString(), by:(SESSION&&SESSION.nombre)||"", n:rows.length-(hi+1), rows};
+    const r2 = await R2Store.put("maestro/diagnostico.json", JSON.stringify(rows));
+    const ok = await saveMaster(this.KEY, r2 ? {name:cache.name, ts:cache.ts, by:cache.by, n:cache.n, url:r2.url, z:r2.z} : cache);
+    this.cache = cache; this.loaded = true; this.persistLocal(); this.broadcast(); this.renderStatus();
+    return ok;
   },
   async upload(){
     if(typeof XLSX === "undefined"){ alert("No se pudo cargar el lector de Excel (se requiere conexión a internet)."); return; }
@@ -2097,7 +2155,7 @@ function renderMisPuntos(onlyTable){
   const el = document.getElementById("sub-mispuntos"); if(!el) return;
   if(!(SESSION && SESSION.role==="supervisor")){ el.innerHTML = '<p style="color:var(--ink-soft);">Disponible solo para supervisores.</p>'; return; }
   const q = (document.getElementById("misPuntosSearch")||{}).value || "";
-  const mine = DB.puntos.filter(p=>p.supervisorId===SESSION.id).sort((a,b)=>String(a.codigo).localeCompare(String(b.codigo),"es",{numeric:true}));
+  const mine = puntosOperativos().filter(p=>p.supervisorId===SESSION.id).sort((a,b)=>String(a.codigo).localeCompare(String(b.codigo),"es",{numeric:true}));
   const sols = DB.solicitudes.filter(s=>s.supervisorId===SESSION.id && s.tipo!=="creacion");
   const ult = id => sols.filter(s=>s.pointId===id).sort((a,b)=>(b.fechaSolicitud||"").localeCompare(a.fechaSolicitud||""))[0];
   const ql = q.trim().toLowerCase();
@@ -2159,6 +2217,17 @@ const TurnosStore = {
   async list(force){ const i = await this.index(force); return i.files.slice().sort((a,b)=>String(a.min).localeCompare(String(b.min))); },
   async save(meta, text){ // meta {name,min,max,n,bad}
     if(!hasStorage) return false;
+    const id0 = "t"+Date.now().toString(36);
+    const r2 = await R2Store.put(`maestro/turnos/${id0}.tsv`, text);   // el peso va a R2, no a la base
+    if(r2){
+      const idx0 = await this.index(true);
+      const old0 = idx0.files.filter(f=>f.name===meta.name);
+      idx0.files = idx0.files.filter(f=>f.name!==meta.name).concat({id:id0, name:meta.name, min:meta.min, max:meta.max, n:meta.n, bad:meta.bad||0, url:r2.url, z:r2.z, ts:new Date().toISOString(), by:(SESSION&&SESSION.nombre)||""});
+      if(!(await saveMaster(this.IDX, idx0))){ this.cache=null; return false; }
+      for(const o of old0) await this.dropChunks(o);
+      this.mem[id0] = text; this.renderStatus();
+      return id0;
+    }
     const z = await this.zip(text), parts = [];
     for(let i=0;i<z.s.length;i+=this.CH) parts.push(z.s.slice(i,i+this.CH));
     const id = "t"+Date.now().toString(36);
@@ -2184,6 +2253,11 @@ const TurnosStore = {
   },
   async load(f){ // devuelve el texto TSV del reporte
     if(this.mem[f.id]) return this.mem[f.id];
+    if(f.url){                                        // reportes nuevos: el archivo está en R2
+      const t = await R2Store.get(f.url, f.z);
+      if(t!=null){ this.mem[f.id] = t; return t; }
+      throw new Error("No se pudo descargar el reporte "+f.name+" desde la nube de archivos.");
+    }
     let str = "";
     for(let i=0;i<f.chunks;i++){ const c = await loadMaster(`master:turnos:${f.id}:${i}`, true); if(!c || typeof c.s!=="string") throw new Error("Faltan datos del reporte "+f.name); str += c.s; }
     const t = await this.unzip(str, f.z); this.mem[f.id] = t; return t;
@@ -2321,13 +2395,15 @@ const PointsSync = {
       const wb = XLSX.read(await file.arrayBuffer(), {type:"array"});
       const ws = wb.Sheets["DIRECTORIO"] || wb.Sheets[wb.SheetNames[0]];
       const rows = XLSX.utils.sheet_to_json(ws, {header:1, range:3, defval:""});
-      const C = DIAGNOSTICO_COL, porCod = new Map();
+      const C = DIAGNOSTICO_COL, porCod = new Map(), cerradasDiag = new Map();
       rows.forEach(r=>{
         const raw = String(r[C.bodega]||"").trim(); if(!raw || this.N(raw)==="N/A") return;
         const est = this.N(r[C.estado]), dep = this.N(r[C.departamento]);
-        if(est==="CERRADA" || dep==="AAA" || dep==="VIRTUAL") return;
+        if(dep==="AAA" || dep==="VIRTUAL") return;            // bodegas y virtuales no son puntos de dispensación
+        if(est==="CERRADA"){ cerradasDiag.set(this.N(raw), r); return; }
         porCod.set(this.N(raw), r);
       });
+      this.diagFile = file;
       if(!porCod.size){ alert("No se encontraron puntos válidos en el archivo. Verifica que sea el diagnóstico MM-GO-FO-019 (hoja DIRECTORIO)."); return; }
       const ptByCod = new Map();
       DB.puntos.forEach(p=>{ const k=this.N(p.codigo); if(k && !ptByCod.has(k)) ptByCod.set(k,p); });
@@ -2375,7 +2451,26 @@ const PointsSync = {
         h.nPuntos = mios.length; h.destinos = {}; h.sinDiag = 0;
         mios.forEach(pp=>{ const e = plan.find(x=>x.punto===pp); if(e && e.supNombre){ const k=e.sup?e.sup.nombre:this.titulo(e.supNombre); h.destinos[k]=(h.destinos[k]||0)+1; } else h.sinDiag++; });
       });
-      this.plan = {plan, nuevosSup, homol, file:file.name};
+      // --- Cierres y reactivaciones según la columna ESTADO del diagnóstico ---
+      const buscaPunto = (rawKey, row)=>{
+        const m = /^(.*?)\s*\(([^)]+)\)\s*$/.exec(rawKey);
+        const nameCode = (m ? m[1] : rawKey).trim(), bodega = (m ? m[2] : rawKey).trim();
+        let q = ptByCod.get(bodega) || ptByCod.get(nameCode) || ptByCod.get(rawKey) || null;
+        if(!q){
+          const ks = [PointsRepair.key(bodega), PointsRepair.key(nameCode)];
+          const cand = DB.puntos.filter(pp=>ks.includes(PointsRepair.key(pp.codigo)) && PointsRepair.cityEq(pp.ciudad, row[C.municipio]));
+          if(cand.length) q = cand.sort((x,y)=>PointsRepair.pesoPunto(y)-PointsRepair.pesoPunto(x))[0];
+        }
+        return q;
+      };
+      const cierres = [], yaCerrados = [];
+      cerradasDiag.forEach((r, k)=>{
+        const q = buscaPunto(k, r);
+        if(!q) return;                                   // cerrada que nunca existió en la app: no se crea
+        if(puntoCerrado(q)) yaCerrados.push(q); else cierres.push({punto:q, row:r, bodega:k});
+      });
+      const reactivar = plan.filter(e=>e.punto && puntoCerrado(e.punto)).map(e=>e.punto);
+      this.plan = {plan, nuevosSup, homol, file:file.name, cierres, yaCerrados, reactivar};
       this.render();
     }catch(err){ console.error(err); alert("No se pudo leer el archivo. Verifica que sea el .xlsx del diagnóstico MM-GO-FO-019."); }
   },
@@ -2386,8 +2481,9 @@ const PointsSync = {
     const igual = pl.filter(e=>e.punto && !e.cambios.length).length;
     const ids = new Set(pl.filter(e=>e.punto && e.cambios.length).map(e=>e.punto.id));
     const hzAf = DB.hallazgos.filter(h=>ids.has(h.pointId)).length;
-    const enApp = DB.puntos.filter(p=>!pl.some(e=>e.punto===p)).length;
-    return {nuevos, act, igual, hzAf, enApp, sups:this.plan.nuevosSup.size};
+    const enApp = DB.puntos.filter(p=>!pl.some(e=>e.punto===p) && !this.plan.cierres.some(c=>c.punto===p) && !puntoCerrado(p)).length;
+    return {nuevos, act, igual, hzAf, enApp, sups:this.plan.nuevosSup.size,
+            cierres:this.plan.cierres.length, reactiva:this.plan.reactivar.length, yaCerrados:this.plan.yaCerrados.length};
   },
   render(){
     const box = document.getElementById("syncPtsPreview"); if(!box || !this.plan) return;
@@ -2398,9 +2494,20 @@ const PointsSync = {
         <div class="kpi-card"><div class="kpi-num">${st.act}</div><div class="kpi-lbl">Se actualizan</div></div>
         <div class="kpi-card"><div class="kpi-num">${st.nuevos}</div><div class="kpi-lbl">Se crean</div></div>
         <div class="kpi-card"><div class="kpi-num">${st.sups}</div><div class="kpi-lbl">Supervisores nuevos</div></div>
+        <div class="kpi-card"><div class="kpi-num" style="color:${st.cierres?'var(--red)':'var(--ink)'};">${st.cierres}</div><div class="kpi-lbl">Se cierran (CERRADA en el diagnóstico)</div></div>
+        <div class="kpi-card"><div class="kpi-num" style="color:${st.reactiva?'var(--green)':'var(--ink)'};">${st.reactiva}</div><div class="kpi-lbl">Se reactivan</div></div>
         <div class="kpi-card"><div class="kpi-num">${st.hzAf}</div><div class="kpi-lbl">Hallazgos que se conservan (nombre/supervisor al día)</div></div>
       </div>
       <p style="font-size:12px;color:var(--ink-soft);">${st.igual} ya están correctos. ${st.enApp} punto(s) de la app que no figuran en este diagnóstico quedan intactos.${st.sups?` Supervisores a crear (sin PIN ni identificación, complétalos en Director → Supervisores): <b>${[...this.plan.nuevosSup.values()].map(x=>esc(x.nombre)).join(", ")}</b>.`:""}</p>
+      ${st.cierres||st.reactiva ? `
+      <h5 style="margin:14px 0 6px;">Cierres y reactivaciones</h5>
+      <p style="font-size:12px;color:var(--ink-soft);margin-top:0;">Los puntos cerrados <b>conservan sus actas, hallazgos y documentos</b>: salen de los indicadores, del cronograma, del mapa y de las herramientas, y se consultan con el filtro «Ver cerrados» en la tabla de puntos. Si en un próximo diagnóstico vuelven a aparecer operando, se reactivan solos.</p>
+      <div class="table-wrap" style="max-height:300px;overflow:auto;"><table class="datatable">
+        <thead><tr><th>Bodega</th><th>Punto</th><th>Ciudad</th><th>Supervisor</th><th>Acción</th><th>Historial</th></tr></thead>
+        <tbody>${this.plan.cierres.map(c=>`<tr><td><b>${esc(c.punto.codigo)}</b></td><td>${esc(c.punto.nombre)}</td><td>${esc(c.punto.ciudad||"")}</td><td>${esc(supervisorNombre(c.punto.supervisorId)||"—")}</td>
+          <td style="color:var(--red);font-weight:700;">🔒 Cerrar</td><td style="font-size:12px;">${DB.audits.filter(a=>a.header.puntoId===c.punto.id).length} acta(s) · ${DB.hallazgos.filter(h=>h.pointId===c.punto.id).length} hallazgo(s) (se conservan)</td></tr>`).join("")}
+        ${this.plan.reactivar.map(q=>`<tr><td><b>${esc(q.codigo)}</b></td><td>${esc(q.nombre)}</td><td>${esc(q.ciudad||"")}</td><td>${esc(supervisorNombre(q.supervisorId)||"—")}</td>
+          <td style="color:var(--green);font-weight:700;">🔓 Reactivar</td><td style="font-size:12px;">Vuelve a la operación</td></tr>`).join("")}</tbody></table></div>` : ""}
       <h5 style="margin:14px 0 6px;">Homologación de supervisores</h5>
       <div class="table-wrap"><table class="datatable">
         <thead><tr><th>Supervisor en la app</th><th>Resultado</th><th>Supervisor del diagnóstico</th><th>Puntos hoy</th><th>Qué pasa con sus puntos</th></tr></thead>
@@ -2420,7 +2527,7 @@ const PointsSync = {
           return `<tr><td>${esc(e.bodega)}</td><td>${acc}</td><td>${esc(ant)}</td><td>${esc(e.nombreNuevo)}</td><td>${esc(supAnt)}</td><td>${esc(e.supNombre||"—")}${e.supNuevo?" 🆕":""}</td><td style="font-size:11px;">${esc(e.cambios.join(", "))}</td></tr>`;
         }).join("")}</tbody></table></div>
       <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-primary" onclick="PointsSync.apply()">✅ Aplicar cambios</button>
+        <button class="btn btn-primary" onclick="PointsSync.apply()">✅ Aplicar todo (puntos, supervisores, cierres y herramientas)</button>
         <button class="btn btn-ghost" onclick="PointsSync.csv()">⬇ Descargar vista previa (CSV)</button>
         <button class="btn btn-ghost" onclick="PointsSync.cancel()">Cancelar</button>
       </div>`;
@@ -2439,7 +2546,12 @@ const PointsSync = {
   async apply(){
     if(!this.plan) return;
     const st = this.stats();
-    if(!confirm(`Se actualizarán ${st.act} punto(s) y se crearán ${st.nuevos} (y ${st.sups} supervisor(es)). Los hallazgos se conservan. Se descargará un respaldo antes de guardar. ¿Aplicar?`)) return;
+    if(!confirm(`Se aplicará el diagnóstico completo:\n\n`+
+      `• ${st.act} punto(s) actualizados y ${st.nuevos} creado(s)\n`+
+      `• ${st.sups} supervisor(es) nuevo(s)\n`+
+      `• ${st.cierres} punto(s) se cierran y ${st.reactiva} se reactivan (el historial se conserva)\n`+
+      `• El diagnóstico queda vigente para Turnos, Rechazos e Informe de dispensación\n\n`+
+      `Se descargará un respaldo antes de guardar. ¿Aplicar?`)) return;
     const C = DIAGNOSTICO_COL;
     // respaldo previo
     this.descargar("respaldo_puntos_"+new Date().toISOString().slice(0,10)+".json", JSON.stringify({fecha:new Date().toISOString(), puntos:DB.puntos, supervisores:DB.supervisores, hallazgos:DB.hallazgos}), "application/json");
@@ -2462,6 +2574,10 @@ const PointsSync = {
       if(!(p.lat&&p.lng&&String(p.lat).trim()&&String(p.lng).trim())){ const ll=parseLatLngDiagnostico(r[C.latlng]); if(ll){ p.lat=ll.lat; p.lng=ll.lng; } }
       tocados.set(p.id,p);
     });
+    // cierres y reactivaciones (nunca se borra el punto: se marca, para no perder actas ni hallazgos)
+    const hoyISO = new Date().toISOString();
+    this.plan.cierres.forEach(c=>{ c.punto.estadoOperacion="Cerrado"; c.punto.cerradoAt=hoyISO; c.punto.cerradoMotivo="CERRADA en el diagnóstico "+(this.plan.file||""); });
+    this.plan.reactivar.forEach(q=>{ q.estadoOperacion="Activo"; q.reactivadoAt=hoyISO; q.cerradoAt=""; q.cerradoMotivo=""; });
     // hallazgos: mismo registro, solo se alinean nombre del punto y supervisor
     let hzCambiados = 0;
     DB.hallazgos.forEach(h=>{
@@ -2471,14 +2587,20 @@ const PointsSync = {
       if(p.supervisorId && h.supervisorId!==p.supervisorId){ h.supervisorId=p.supervisorId; ch=true; }
       if(ch) hzCambiados++;
     });
+    let rDiag = true;
+    try{ rDiag = await DiagTools.applyFile(this.diagFile); }catch(e){ console.error("Diagnóstico para herramientas:", e); rDiag = false; }
     const r1 = await saveMaster(MASTER_KEYS.puntos, DB.puntos);
     const r2 = (supNew.size||renombrados) ? await saveMaster(MASTER_KEYS.supervisores, DB.supervisores) : true;
     const r3 = hzCambiados ? await saveMaster(MASTER_KEYS.hallazgos, DB.hallazgos) : true;
     this.plan = null;
     document.getElementById("syncPtsPreview").innerHTML = "";
     const f = document.getElementById("syncPtsFile"); if(f) f.value="";
+    this.diagFile = null;
     renderDirectorPuntos();
-    alert((r1&&r2&&r3 ? "Listo. " : "ATENCIÓN: algún guardado en la nube falló; revisa tu conexión y repite la sincronización (no se perdió nada). ")+`Puntos actualizados: ${st.act}, creados: ${st.nuevos}, supervisores nuevos: ${st.sups}, vinculados por nombre: ${renombrados}. Hallazgos alineados: ${hzCambiados} (ninguno eliminado).`);
+    alert((r1&&r2&&r3 ? "Listo. " : "ATENCIÓN: algún guardado en la nube falló; revisa tu conexión y repite la carga (no se perdió nada). ")+
+      `Puntos actualizados: ${st.act}, creados: ${st.nuevos}. Cerrados: ${st.cierres}, reactivados: ${st.reactiva}. `+
+      `Supervisores nuevos: ${st.sups}, vinculados por nombre: ${renombrados}. Hallazgos alineados: ${hzCambiados} (ninguno eliminado). `+
+      (rDiag ? "El diagnóstico quedó vigente para Turnos, Rechazos e Informe." : "⚠️ No se pudo dejar el diagnóstico vigente para las herramientas: vuelve a cargarlo."));
   }
 };
 const PointsDiagnostico = {
@@ -2936,11 +3058,11 @@ function pointCodigo(id){
 }
 function puntosParaActa(puntoActualId){
   // El supervisor solo puede auditar los puntos que tiene asignados (se conserva el punto ya elegido en actas existentes).
-  if(SESSION && SESSION.role==="supervisor") return DB.puntos.filter(p=>p.supervisorId===SESSION.id || p.id===puntoActualId);
+  if(SESSION && SESSION.role==="supervisor") return DB.puntos.filter(p=>(p.supervisorId===SESSION.id && !puntoCerrado(p)) || p.id===puntoActualId);
   return DB.puntos;
 }
 function pointsOfSupervisor(supId){
-  return DB.puntos.filter(p=>p.supervisorId===supId);
+  return puntosOperativos().filter(p=>p.supervisorId===supId);
 }
 
 /* ---- Documentos / cumplimiento ---- */
@@ -3454,8 +3576,8 @@ const Auth = {
     } else {
       wrap.classList.remove("hidden");
       label.textContent = "Selecciona tu punto de dispensación";
-      sel.innerHTML = DB.puntos.length
-        ? DB.puntos.map(p=>`<option value="${p.id}">${esc(p.nombre)}${p.codigo?" ("+esc(p.codigo)+")":""}</option>`).join("")
+      sel.innerHTML = puntosOperativos().length
+        ? puntosOperativos().map(p=>`<option value="${p.id}">${esc(p.nombre)}${p.codigo?" ("+esc(p.codigo)+")":""}</option>`).join("")
         : `<option value="">No hay puntos registrados aún</option>`;
     }
   },
@@ -5049,7 +5171,7 @@ async function renderControl(){
   const mySupervisorId = SESSION && SESSION.role==="supervisor" ? SESSION.id : null;
 
   // KPIs generales
-  const totalPuntos = DB.puntos.length;
+  const totalPuntos = puntosOperativos().length;
   const puntosAuditados = new Set(
     audits.filter(a=>auditCompleta(a) && a.header.puntoId)
           .map(a=>a.header.puntoId)
@@ -5315,7 +5437,8 @@ const Supervisores = {
     const filterVal = filterSel ? filterSel.value : "";
     const searchInput = document.getElementById("filterPointSearch");
     const searchVal = searchInput ? searchInput.value.trim().toLowerCase() : "";
-    let pts = DB.puntos.filter(p=> !filterVal || p.supervisorId===filterVal);
+    const verCerr = (document.getElementById("filterPointCerrados")||{}).checked;
+    let pts = DB.puntos.filter(p=> (!filterVal || p.supervisorId===filterVal) && (verCerr || !puntoCerrado(p)));
     if(!isAdmin && mySupervisorId) pts = pts.filter(p=>p.supervisorId===mySupervisorId);
     if(searchVal) pts = pts.filter(p=> (p.nombre||"").toLowerCase().includes(searchVal) || (p.codigo||"").toLowerCase().includes(searchVal));
     wrap.innerHTML = `
@@ -5327,8 +5450,8 @@ const Supervisores = {
             const pendiente = DB.solicitudes.find(s=>s.pointId===p.id && s.estado==="Pendiente");
             const clase = clasificarPunto(p);
             return `
-            <tr>
-              <td>${esc(p.codigo)}</td>
+            <tr${puntoCerrado(p)?' style="opacity:.62;"':''}>
+              <td>${esc(p.codigo)}${tagCerrado(p)}</td>
               <td>${esc(p.nombre)}<br><span style="font-size:11px;color:var(--ink-soft);">${esc(p.direccion)}</span></td>
               <td>${esc(p.ciudad)}${p.departamento?", "+esc(p.departamento):""}</td>
               <td>${esc(p.tipoEstablecimiento)}</td>
@@ -5466,7 +5589,7 @@ function initOperativeMap(){
   if(!container || typeof L === "undefined") return;
   if(leafletMap){ leafletMap.remove(); leafletMap = null; }
 
-  const pts = DB.puntos.filter(p=> p.lat && p.lng && !isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lng)));
+  const pts = puntosOperativos().filter(p=> p.lat && p.lng && !isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lng)));
   const center = pts.length ? [parseFloat(pts[0].lat), parseFloat(pts[0].lng)] : [4.6097, -74.0817];
   leafletMap = L.map("mapaOperativo").setView(center, pts.length ? 7 : 5);
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
@@ -6075,7 +6198,7 @@ async function renderDocumentos(){
   const isAdmin = SESSION && SESSION.role==="admin";
   const mySupervisorId = SESSION && SESSION.role==="supervisor" ? SESSION.id : null;
 
-  const pts = DB.puntos.filter(p=> isAdmin || !mySupervisorId || p.supervisorId===mySupervisorId);
+  const pts = puntosOperativos().filter(p=> isAdmin || !mySupervisorId || p.supervisorId===mySupervisorId);
   const totalPts = pts.length;
   const avgCompliance = totalPts ? Math.round(pts.reduce((acc,p)=>acc+pointCompliance(p.id).pct,0)/totalPts) : 0;
   const fullCompliant = pts.filter(p=>pointCompliance(p.id).pct===100).length;
@@ -6175,7 +6298,7 @@ const Documentos = {
     const mySupervisorId = SESSION && SESSION.role==="supervisor" ? SESSION.id : null;
     const filterSel = document.getElementById("doc_filterPoint");
     const filterVal = filterSel ? filterSel.value : "";
-    let pts = DB.puntos.filter(p=> isAdmin || !mySupervisorId || p.supervisorId===mySupervisorId);
+    let pts = puntosOperativos().filter(p=> isAdmin || !mySupervisorId || p.supervisorId===mySupervisorId);
     if(filterVal) pts = pts.filter(p=>p.id===filterVal);
 
     wrap.innerHTML = pts.map(p=>{
@@ -7351,7 +7474,7 @@ function renderActivosGeneral(){
   const isAdmin = SESSION && SESSION.role==="admin";
   const mySupervisorId = SESSION && SESSION.role==="supervisor" ? SESSION.id : null;
 
-  let pts = DB.puntos.filter(p=> isAdmin || !mySupervisorId || p.supervisorId===mySupervisorId);
+  let pts = puntosOperativos().filter(p=> isAdmin || !mySupervisorId || p.supervisorId===mySupervisorId);
   const filterSel = document.getElementById("act_filterPoint");
   const filterVal = filterSel ? filterSel.value : "";
   if(filterVal) pts = pts.filter(p=>p.id===filterVal);
@@ -7378,7 +7501,7 @@ function renderActivosGeneral(){
         <input type="text" id="act_filterPoint_search" placeholder="🔎 Buscar punto…" oninput="filterSelectOptions('act_filterPoint_search','act_filterPoint')">
         <select id="act_filterPoint" onchange="renderActivosGeneral()">
           <option value="">Todos los puntos${!isAdmin?" (de mi equipo)":""}</option>
-          ${DB.puntos.filter(p=> isAdmin || !mySupervisorId || p.supervisorId===mySupervisorId).map(p=>`<option value="${p.id}" ${filterVal===p.id?"selected":""}>${esc(p.nombre)}${p.codigo?" ("+esc(p.codigo)+")":""}</option>`).join("")}
+          ${puntosOperativos().filter(p=> isAdmin || !mySupervisorId || p.supervisorId===mySupervisorId).map(p=>`<option value="${p.id}" ${filterVal===p.id?"selected":""}>${esc(p.nombre)}${p.codigo?" ("+esc(p.codigo)+")":""}</option>`).join("")}
         </select>
       </div>
       <div class="table-wrap">
@@ -7427,7 +7550,7 @@ function renderMapaPuntos(){
   const el = document.getElementById("sub-mapapuntos");
   const isAdmin = SESSION && SESSION.role==="admin";
   const mySupervisorId = SESSION && SESSION.role==="supervisor" ? SESSION.id : null;
-  const puntos = DB.puntos.filter(p=> isAdmin || !mySupervisorId || p.supervisorId===mySupervisorId);
+  const puntos = puntosOperativos().filter(p=> isAdmin || !mySupervisorId || p.supervisorId===mySupervisorId);
   const conCoord = puntos.filter(p=>p.lat && p.lng && !isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lng)));
   const sinCoord = puntos.filter(p=>!(p.lat && p.lng && !isNaN(parseFloat(p.lat)) && !isNaN(parseFloat(p.lng))));
 
@@ -7598,7 +7721,7 @@ const DirectorioPuntos = {
   download(){
     const isAdmin = SESSION && SESSION.role==="admin";
     const mySupervisorId = SESSION && SESSION.role==="supervisor" ? SESSION.id : null;
-    const puntos = DB.puntos.filter(p=> isAdmin || !mySupervisorId || p.supervisorId===mySupervisorId);
+    const puntos = puntosOperativos().filter(p=> isAdmin || !mySupervisorId || p.supervisorId===mySupervisorId);
     if(puntos.length===0){ alert("No hay puntos para incluir en el directorio."); return; }
     const html = buildDirectorioPuntosHtml(puntos);
     const blob = new Blob(["\ufeff"+html], {type:"application/vnd.ms-excel"});
@@ -7651,7 +7774,7 @@ function renderMantenimientoGeneral(){
         <input type="text" id="mtto_filterPoint_search" placeholder="🔎 Buscar punto…" oninput="filterSelectOptions('mtto_filterPoint_search','mtto_filterPoint')">
         <select id="mtto_filterPoint" onchange="renderMantenimientoGeneral()">
           <option value="">Todos los puntos</option>
-          ${DB.puntos.map(p=>`<option value="${p.id}" ${filterVal===p.id?"selected":""}>${esc(p.nombre)}${p.codigo?" ("+esc(p.codigo)+")":""}</option>`).join("")}
+          ${puntosOperativos().map(p=>`<option value="${p.id}" ${filterVal===p.id?"selected":""}>${esc(p.nombre)}${p.codigo?" ("+esc(p.codigo)+")":""}</option>`).join("")}
         </select>
       </div>
       <div class="table-wrap">
@@ -7694,52 +7817,34 @@ function renderDirectorPuntosBase(){
   if(!el) return;
   el.innerHTML = `
     ${renderDirectorClasificacion()}
-    <div class="panel" style="border-color:var(--teal-500);background:var(--teal-100);">
-      <h4 style="color:var(--teal-900);margin-top:0;">📥 Carga masiva de puntos (Excel)</h4>
-      <p style="font-size:12px;color:var(--teal-900);">Descarga la plantilla, complétala con todos los puntos (una fila por punto) y súbela para crearlos todos de una sola vez.</p>
-      <div class="inline-form">
-        <button class="btn btn-ghost btn-sm" onclick="PointsBulk.downloadTemplate()">⬇ Descargar plantilla Excel</button>
-        <label class="f">Archivo con los puntos<input type="file" id="bulkPointsFileInput" accept=".xlsx,.xls"></label>
-        <button class="btn btn-primary btn-sm" onclick="PointsBulk.upload()">⬆ Subir y crear puntos</button>
-      </div>
-    </div>
-    <div class="panel" style="border-color:var(--amber-500,#d97706);">
-      <h4 style="margin-top:0;">🧹 Reparar duplicados (puntos y supervisores)</h4>
-      <p style="font-size:12px;">Detecta puntos repetidos (ej. N112 y M112 del mismo municipio) y supervisores repetidos (ej. «Sandra Milena Mesa Campo» y «Sandra Meza»). <b>Se conservan los registros antiguos</b> (los que tienen historial y datos) y se les trasladan los hallazgos, documentos, actas y demás referencias del duplicado; solo se elimina el registro repetido. Verás la vista previa antes de aplicar y se descarga un respaldo.</p>
-      <button class="btn btn-primary btn-sm" onclick="PointsRepair.preview()">🔍 Analizar duplicados</button>
-      <div id="repairPreview"></div>
-    </div>
-    <div class="panel" style="border-color:var(--teal-700,#0f766e);">
-      <h4 style="margin-top:0;">🔄 Sincronizar puntos con el diagnóstico (nombres, supervisores)</h4>
-      <p style="font-size:12px;">Cruza por código de bodega, estandariza el nombre a «DROGUERIA MEDISFARMA &lt;código&gt;» y asigna el supervisor del diagnóstico. No se tienen en cuenta puntos CERRADA ni departamentos AAA / VIRTUAL. Los puntos se actualizan en el mismo registro: <b>no se pierden hallazgos, actas ni documentos</b>. Primero verás la vista previa y decides si aplicar.</p>
-      <div class="inline-form">
-        <label class="f">Archivo de diagnóstico<input type="file" id="syncPtsFile" accept=".xlsx,.xls"></label>
-        <button class="btn btn-primary btn-sm" onclick="PointsSync.preview()">🔍 Ver vista previa de cambios</button>
-      </div>
-      <div id="syncPtsPreview"></div>
-    </div>
-    <div class="panel" style="border-color:var(--teal-700,#0f766e);">
-      <h4 style="margin-top:0;">🔗 Diagnóstico para las herramientas (Turnos, Rechazos/No facturables, Informe de dispensación)</h4>
-      <p style="font-size:12px;">Sube aquí el diagnóstico MM-GO-FO-019 (hoja DIRECTORIO). Se guarda en la nube y se aplica automáticamente en Auditoría de turnos, Dispensaciones no facturables e Informe de dispensación (supervisor, departamento, municipio, punto, entidad), para todos los usuarios.</p>
+    <div class="panel" style="border-color:var(--teal-700,#0f766e);border-width:2px;">
+      <h4 style="margin-top:0;color:var(--teal-900);">🧠 Centro de datos · un solo archivo actualiza toda la red</h4>
+      <p style="font-size:12.5px;margin-top:0;">Sube el diagnóstico <b>MM-GO-FO-019</b> (hoja DIRECTORIO) y, con una sola aplicación, la app:
+        actualiza los <b>puntos por supervisor</b>, <b>crea</b> los puntos y supervisores nuevos, <b>cierra</b> los que figuran como CERRADA (conservando su historial por si se reactivan),
+        completa los datos vacíos y coordenadas, y deja el diagnóstico <b>vigente para Turnos, Rechazos e Informe de dispensación</b>.
+        Primero ves la vista previa y decides.</p>
       <p style="font-size:12px;font-weight:600;" id="diagToolsStatus">Consultando diagnóstico vigente…</p>
       <div class="inline-form">
-        <label class="f">Archivo de diagnóstico<input type="file" id="diagToolsFileInput" accept=".xlsx,.xls"></label>
-        <button class="btn btn-primary btn-sm" onclick="DiagTools.upload()">⬆ Cargar y aplicar a las herramientas</button>
+        <label class="f">Archivo de diagnóstico (.xlsx)<input type="file" id="syncPtsFile" accept=".xlsx,.xls"></label>
+        <button class="btn btn-primary btn-sm" onclick="PointsSync.preview()">🔍 Analizar y ver vista previa</button>
       </div>
-    </div>
-    <div class="panel" style="border-color:var(--teal-700,#0f766e);">
-      <h4 style="margin-top:0;">📊 Reportes de turnos (ERP) para el análisis de turnos</h4>
-      <p style="font-size:12px;">Solo el Director carga el reporte de turnos. Cada reporte queda guardado en la nube y los supervisores lo consultan automáticamente (sin poder cargar ni borrar). Carga el de cada mes (puedes subir los últimos 3 meses para dar histórico); los días repetidos entre reportes no se duplican.</p>
-      <div id="turnosStoreStatus" style="font-size:12px;">Consultando reportes guardados…</div>
-      <div style="margin-top:8px;"><button class="btn btn-primary btn-sm" onclick="App.showMain('turnos')">⬆ Ir a Turnos para cargar el reporte</button></div>
-    </div>
-    <div class="panel" style="border-color:var(--amber-500,#d97706);background:var(--amber-100,#fef3c7);">
-      <h4 style="margin-top:0;">🛰️ Corregir y completar puntos desde el diagnóstico (MM-GO-FO-019)</h4>
-      <p style="font-size:12px;">Sube el archivo de diagnóstico de droguerías (hoja DIRECTORIO). Se cruza por código de bodega con los puntos ya creados: la latitud y longitud solo se completan en los puntos que aún NO tienen coordenadas (los que el reporte "Puntos sin coordenadas" del mapa señala) — si el punto ya tiene coordenadas, nunca se modifican. Los demás datos básicos (departamento, ciudad, dirección, nombre, celulares, correo, horario) también solo se completan si el punto los tenía vacíos. No crea puntos nuevos ni modifica el supervisor asignado.</p>
-      <div class="inline-form">
-        <label class="f">Archivo de diagnóstico<input type="file" id="diagPointsFileInput" accept=".xlsx,.xls"></label>
-        <button class="btn btn-primary btn-sm" onclick="PointsDiagnostico.upload()">🛰️ Corregir y completar puntos</button>
+      <div id="syncPtsPreview"></div>
+      <div style="margin-top:14px;border-top:1px solid var(--line,#d9e2ec);padding-top:12px;">
+        <h5 style="margin:0 0 4px;">📊 Reportes de turnos (ERP)</h5>
+        <p style="font-size:12px;color:var(--ink-soft);margin:0 0 6px;">Solo el Director carga el reporte; los supervisores lo consultan. Cada mes se suma al histórico y los días repetidos no se duplican.</p>
+        <div id="turnosStoreStatus" style="font-size:12px;">Consultando reportes guardados…</div>
+        <div style="margin-top:8px;"><button class="btn btn-ghost btn-sm" onclick="App.showMain('turnos')">⬆ Ir a Turnos para cargar el reporte</button></div>
       </div>
+      <details style="margin-top:14px;border-top:1px solid var(--line,#d9e2ec);padding-top:10px;">
+        <summary style="cursor:pointer;font-weight:700;font-size:13px;">🧰 Herramientas avanzadas (solo si algo quedó mal)</summary>
+        <div style="margin-top:10px;">
+          <h5 style="margin:0 0 4px;">🧹 Reparar duplicados (puntos y supervisores)</h5>
+          <p style="font-size:12px;margin:0 0 6px;">Detecta puntos repetidos (ej. N112 y M112 del mismo municipio) y supervisores repetidos. <b>Se conservan los registros antiguos</b> y se les trasladan hallazgos, documentos y actas del duplicado. Ves la vista previa antes de aplicar y se descarga un respaldo.</p>
+          <button class="btn btn-ghost btn-sm" onclick="PointsRepair.preview()">🔍 Analizar duplicados</button>
+          <div id="repairPreview"></div>
+          <p style="font-size:12px;color:var(--ink-soft);margin-top:10px;">El diagnóstico aplica solo los datos que faltan: nunca pisa coordenadas ni datos que el punto ya tenga.</p>
+        </div>
+      </details>
     </div>
     <div class="panel">
       <h3>Crear punto de dispensación</h3>
@@ -7756,6 +7861,7 @@ function renderDirectorPuntosBase(){
       <h3>Puntos registrados</h3>
       <div class="filters-row">
         <input type="text" id="filterPointSearch" placeholder="🔎 Buscar por nombre o código…" oninput="Supervisores.renderPointsTable()" style="min-width:240px;">
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;"><input type="checkbox" id="filterPointCerrados" onchange="Supervisores.renderPointsTable()" style="width:auto;"> Ver cerrados</label>
         <select id="filterPointSupervisor" onchange="Supervisores.renderPointsTable()">
           <option value="">Todos los supervisores</option>
           ${DB.supervisores.map(s=>`<option value="${s.id}">${esc(s.nombre)}</option>`).join("")}
@@ -7940,7 +8046,7 @@ function renderDirectorPasswords(){
         <table class="datatable">
           <thead><tr><th>Punto</th><th>PIN</th><th></th></tr></thead>
           <tbody>
-            ${DB.puntos.map(p=>`
+            ${puntosOperativos().map(p=>`
               <tr>
                 <td>${esc(p.nombre)}</td>
                 <td><input type="text" id="pwd_pt_${p.id}" value="${esc(p.pin)}" placeholder="Sin PIN" style="max-width:160px;"></td>
@@ -8144,12 +8250,12 @@ function renderDirectorIndicadores(){
   const filterSel = document.getElementById("ind_filterSupervisor");
   const filterSup = filterSel ? filterSel.value : "";
 
-  const totalPuntos = DB.puntos.length;
+  const totalPuntos = puntosOperativos().length;
   const conteoNacional = {A:0,B:0,C:0};
   DB.puntos.forEach(p=>{ conteoNacional[clasificarPunto(p)]++; });
 
   const auditedIds = new Set(DB.audits.filter(a=>auditCompleta(a)).map(a=>a.header.puntoId));
-  const visitados = DB.puntos.filter(p=>auditedIds.has(p.id)).length;
+  const visitados = puntosOperativos().filter(p=>auditedIds.has(p.id)).length;
   const porVisitar = totalPuntos - visitados;
 
   const totalHallazgos = DB.hallazgos.length;
@@ -8323,7 +8429,7 @@ function renderTemperatura(){
   const isAdmin = SESSION && SESSION.role==="admin";
   const mySupervisorId = SESSION && SESSION.role==="supervisor" ? SESSION.id : null;
 
-  let pts = DB.puntos.filter(p=> isAdmin || !mySupervisorId || p.supervisorId===mySupervisorId);
+  let pts = puntosOperativos().filter(p=> isAdmin || !mySupervisorId || p.supervisorId===mySupervisorId);
   const filterSel = document.getElementById("temp_filterPoint");
   const filterVal = filterSel ? filterSel.value : "";
   if(filterVal) pts = pts.filter(p=>p.id===filterVal);
@@ -8356,7 +8462,7 @@ function renderTemperatura(){
         <input type="text" id="temp_filterPoint_search" placeholder="🔎 Buscar punto…" oninput="filterSelectOptions('temp_filterPoint_search','temp_filterPoint')">
         <select id="temp_filterPoint" onchange="renderTemperatura()">
           <option value="">Todos los puntos${!isAdmin?" (de mi equipo)":""}</option>
-          ${DB.puntos.filter(p=> isAdmin || !mySupervisorId || p.supervisorId===mySupervisorId).map(p=>`<option value="${p.id}" ${filterVal===p.id?"selected":""}>${esc(p.nombre)}${p.codigo?" ("+esc(p.codigo)+")":""}</option>`).join("")}
+          ${puntosOperativos().filter(p=> isAdmin || !mySupervisorId || p.supervisorId===mySupervisorId).map(p=>`<option value="${p.id}" ${filterVal===p.id?"selected":""}>${esc(p.nombre)}${p.codigo?" ("+esc(p.codigo)+")":""}</option>`).join("")}
         </select>
         <select id="temp_filterMonth" onchange="renderTemperatura()">
           ${MONTH_NAMES.map((m,i)=>`<option value="${i}" ${i===selMonth?"selected":""}>${m}</option>`).join("")}
@@ -8466,7 +8572,7 @@ const App = {
     // Copia mínima del catálogo para que ActaOffline tenga puntos y supervisores al día si la nube se cae
     try{
       localStorage.setItem("medis_catalogo_v1", JSON.stringify({ts:Date.now(),
-        puntos: DB.puntos.filter(p=>p.codigo).map(p=>({c:p.codigo,n:p.nombre,d:p.departamento||"",ci:p.ciudad||"",t:p.tipoEstablecimiento||"",s:((DB.supervisores.find(x=>x.id===p.supervisorId)||{}).nombre)||""}))}));
+        puntos: puntosOperativos().filter(p=>p.codigo).map(p=>({c:p.codigo,n:p.nombre,d:p.departamento||"",ci:p.ciudad||"",t:p.tipoEstablecimiento||"",s:((DB.supervisores.find(x=>x.id===p.supervisorId)||{}).nombre)||""}))}));
     }catch(_){}
     document.querySelector(".brandbar").classList.remove("hidden");
     document.getElementById("view-login").classList.add("hidden");
@@ -8571,7 +8677,7 @@ const App = {
   renderPuntoDispensacionTab(){
     const isAdmin = SESSION && SESSION.role==="admin";
     const mySupervisorId = SESSION && SESSION.role==="supervisor" ? SESSION.id : null;
-    const puntos = DB.puntos.filter(p=> isAdmin || !mySupervisorId || p.supervisorId===mySupervisorId);
+    const puntos = puntosOperativos().filter(p=> isAdmin || !mySupervisorId || p.supervisorId===mySupervisorId);
     if(!punteroSeleccionado || !puntos.find(p=>p.id===punteroSeleccionado)){
       punteroSeleccionado = puntos[0] ? puntos[0].id : null;
     }
@@ -8703,7 +8809,7 @@ const ActaOffline = (function(){
   /* Solo se ofrecen los puntos adscritos al supervisor que inició sesión (el administrador elige el supervisor). */
   function catalogo(){
     const toP = p=>({c:p.codigo,n:p.nombre,d:p.departamento||"",ci:p.ciudad||"",t:p.tipoEstablecimiento||"",sid:p.supervisorId,s:((DB.supervisores.find(x=>x.id===p.supervisorId)||{}).nombre)||""});
-    let l = DB.puntos.filter(p=>p.codigo);
+    let l = puntosOperativos().filter(p=>p.codigo);
     if(SESSION && SESSION.role==="supervisor") l = l.filter(p=>p.supervisorId===SESSION.id);
     return l.map(toP);
   }
